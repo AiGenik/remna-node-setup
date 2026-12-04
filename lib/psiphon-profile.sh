@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
 
 psiphon_profile() {
-    local requested=${1-} default='all' address='' prefix outbound local_ip_json='null'
-    outbound=$(psiphon_outbound) || return
+    local requested=${1-} ru=no
+    if [[ $requested != --ru && $# -gt 0 ]]; then shift; else requested=; fi
+    if [[ ${1-} == --ru ]]; then ru=yes; shift; fi
+    [[ $# == 0 ]] || { fail 'Использование: psiphon profile [all|IP] [--ru]'; return 2; }
+    _psiphon_profile_build "$requested" "$ru"
+}
+
+_psiphon_profile_build() {
+    local requested=$1 ru=$2 default='all' address='' prefix outbound local_ip_json='null'
+    outbound=$(psiphon_outbound "${3-}") || return
     if [[ -z $requested ]]; then
         default=$(ip -4 route get 1.1.1.1 2>/dev/null |
             awk '{ for (i=1; i<NF; i++) if ($i == "src") { print $(i+1); exit } }') || default=
@@ -24,7 +32,8 @@ psiphon_profile() {
         if [[ $address == *:* ]]; then prefix=128; fi
         local_ip_json=$(jq -Rn --arg ip "$address/$prefix" '[$ip]')
     fi
-    jq -n --argjson local_ip "$local_ip_json" --argjson socks "$outbound" '
+    jq -n --argjson local_ip "$local_ip_json" --argjson socks "$outbound" --arg ru "$ru" '
+        def scope: if $local_ip != null then . + {localIP: $local_ip} else . end;
         [
             "geosite:youtube",
             "domain:youtube.com",
@@ -71,23 +80,48 @@ psiphon_profile() {
                 $socks,
                 {tag: "psiphon-quic-block", protocol: "blackhole"}
             ],
-            routing: {
-                rules: [$yt_rule, $quic_rule, $tcp_rule]
-            }
+            routing: {rules: ([$yt_rule, $quic_rule, $tcp_rule] +
+                (if $ru == "yes" then
+                    [{suffix: "domain", match: {domain: ["geosite:category-ru"]}},
+                     {suffix: "ip", match: {ip: ["geoip:ru"]}}]
+                    | map(. as $rule | [
+                        ({type: "field", ruleTag: ("ru-psiphon-quic-" + $rule.suffix),
+                          network: "udp", port: "443", outboundTag: "psiphon-quic-block"} + $rule.match | scope),
+                        ({type: "field", ruleTag: ("ru-psiphon-tcp-" + $rule.suffix),
+                          network: "tcp", outboundTag: $socks.tag} + $rule.match | scope)])
+                    | add
+                 else [] end))}
         }
     '
 }
 
+psiphon_choose_ru() {
+    yes_no '  Добавить российские домены и IP в шаблон Psiphon?' n
+}
+
+psiphon_show_profile() {
+    local fragment
+    fragment=$(_psiphon_profile_build all "$2" "$1") || return
+    ui_section 'Вставьте эти объекты в outbounds'
+    info '  Переиспользуйте имеющийся прямой outbound. Сохраните его тег в правиле youtube-direct.'
+    info '  Если psiphon-out уже есть, обновите его адрес и порт по шаблону.'
+    jq '.outbounds' <<< "$fragment" || return
+    ui_section 'Вставьте эти правила в routing.rules'
+    info '  Поставьте их перед общим правилом. Обновите одноимённые правила и сохраните порядок шаблона.'
+    info '  В общем профиле включите Psiphon с тем же портом на каждой ноде.'
+    jq '.routing.rules' <<< "$fragment"
+}
+
 psiphon_profile_merge() {
     local fragment
-    fragment=$(psiphon_profile "${1-}") || return
+    fragment=$(psiphon_profile "$@") || return
     jq -e --argjson fragment "$fragment" '
         def direct_tag:
             ([.outbounds[] | select((.tag | ascii_downcase) == "direct") | .tag] | first) // "DIRECT";
 
         def matching($new):
             .ruleTag == $new.ruleTag or
-            ($new.ruleTag != "youtube-direct" and .outboundTag == $new.outboundTag and .network == $new.network and
+            (($new.ruleTag | startswith("gemini-")) and .outboundTag == $new.outboundTag and .network == $new.network and
              ((.domain // []) | any(test("gemini|generativelanguage"; "i"))));
 
         if type != "object" or (.outbounds | type) != "array" or
@@ -115,11 +149,15 @@ psiphon_profile_merge() {
                 if .outboundTag != $new.outboundTag or ((.network // "") != ($new.network // "")) or
                    ($new.network == "udp" and (.port | tostring) != ($new.port | tostring))
                     then error("Конфликт правила " + $new.ruleTag + ".")
+                elif (($new.ruleTag | startswith("ru-")) and ($new | has("ip")) and has("domain")) or
+                     (($new.ruleTag | startswith("ru-")) and ($new | has("domain")) and has("ip")) then
+                    error("Конфликт назначения правила " + $new.ruleTag + ".")
                 elif ($new | has("localIP") | not) then
-                    del(.localIP) | .domain = $new.domain
+                    del(.localIP) | . + ($new | {domain, ip} | with_entries(select(.value != null)))
                 elif has("localIP") then
                     if (.localIP | type) != "array" then error("Ожидался массив localIP.")
-                    else .domain = $new.domain | .localIP |= reduce $new.localIP[] as $ip (.; if index($ip) then . else . + [$ip] end)
+                    else . + ($new | {domain, ip} | with_entries(select(.value != null)))
+                        | .localIP |= reduce $new.localIP[] as $ip (.; if index($ip) then . else . + [$ip] end)
                     end
                 else .domain = $new.domain end
               else . end) end

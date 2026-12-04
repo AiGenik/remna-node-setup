@@ -108,6 +108,20 @@ jq -e '(.outbounds | length) == 3 and .routing.rules[3].outboundTag == "direct" 
 merged_all=$(psiphon_profile_merge 'all' <<< "$merged")
 jq -e 'all(.routing.rules[1:3][]; has("localIP") | not)' <<< "$merged_all" >/dev/null
 [[ $(psiphon_profile_merge '192.0.2.9' <<< "$merged") == "$merged" ]]
+ru_merged=$(psiphon_profile_merge '192.0.2.9' --ru <<< "$original")
+jq -e '
+    [.routing.rules[] | select((.ruleTag // "") | startswith("ru-"))] as $ru |
+    ($ru | length) == 4 and
+    all($ru[]; .localIP == ["192.0.2.9/32"]) and
+    any($ru[]; .domain == ["geosite:category-ru"] and .network == "tcp" and .outboundTag == "psiphon-out") and
+    any($ru[]; .ip == ["geoip:ru"] and .network == "tcp" and .outboundTag == "psiphon-out") and
+    ([ $ru[] | select(.network == "udp" and .port == "443" and .outboundTag == "psiphon-quic-block") ] | length) == 2 and
+    .routing.rules[-1].outboundTag == "direct"
+' <<< "$ru_merged" >/dev/null
+[[ $(psiphon_profile_merge '192.0.2.9' --ru <<< "$ru_merged") == "$ru_merged" ]]
+psiphon_profile_merge all --ru <<< "$ru_merged" | jq -e '
+    all(.routing.rules[] | select((.ruleTag // "") | startswith("ru-")); has("localIP") | not)
+' >/dev/null
 bad=$(jq '.outbounds[1].settings.port = 1081' <<< "$original")
 if psiphon_profile_merge '192.0.2.9' <<< "$bad" >/dev/null 2>&1; then exit 1; fi
 printf '%s\n' 'Проверены одно обновление сети, автоматический режим и шаблон Gemini.'

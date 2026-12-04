@@ -25,6 +25,7 @@ source lib/manager.sh
 source lib/security.sh
 source lib/standalone.sh
 source lib/psiphon.sh
+source lib/psiphon-profile.sh
 source lib/port-preflight.sh
 PROJECT_DIR=$PWD
 if [[ -n ${TEST_PANEL_HOST:-} ]]; then
@@ -44,7 +45,10 @@ CONFIG_DIR=$(mktemp -d)
 STATE_DIR=$CONFIG_DIR
 trap 'rm -rf -- "$CONFIG_DIR"' EXIT
 apt_install_missing() { :; }
+has_scope() { [[ " $1 " == *" $2 "* ]]; }
 release_wait_for_apt() { :; }
+security_ufw_active() { return 1; }
+_node_external_inspect() { return 1; }
 get_admin_ip() { ADMIN_IP=198.51.100.8; }
 detect_ssh_port() { printf '2202\n'; }
 security_detect_vpn_ports() { printf '9443/tcp\n'; }
@@ -62,24 +66,42 @@ node_prepare_image() {
         return 1
     fi
 }
-node_apply() { :; }
+node_apply() { [[ $EXPECTED_MODE != host-only ]]; }
+node_prepare_docker() { printf 'TEST-DOCKER\n'; }
+bbr_apply() { printf 'TEST-BBR\n'; }
 psiphon_is_managed() { return 1; }
 _psiphon_existing_install() { return 1; }
 _psiphon_default_port() { printf '1080\n'; }
 _psiphon_install() {
-    [[ -f $STATE_DIR/node-applied && $1 == NL && $2 == 1081 ]] || return 1
+    [[ ( -f $STATE_DIR/node-applied || $EXPECTED_MODE == host-only ) && $1 == NL && $2 == 1081 ]] || return 1
     printf 'TEST-PSIPHON\n'
     [[ ${FAIL_PSIPHON:-no} != yes ]]
 }
 ipv6_apply() { :; }
 auto_update_configure() { printf 'TEST-AUTO-UPDATE\n'; }
 auto_update_enabled() { return 1; }
-prepare_security() { [[ $EXPECTED_MODE == full ]]; }
-security_apply_current() { [[ $EXPECTED_MODE == full ]]; }
+prepare_security() { [[ $EXPECTED_MODE == full || $EXPECTED_MODE == protection-only ]]; }
+security_apply_current() { [[ $EXPECTED_MODE == full || $EXPECTED_MODE == protection-only ]]; }
 selfsteal_apply() { [[ $EXPECTED_MODE == full ]]; }
 run_change() {
     local scope=$1
     shift
+    if [[ $EXPECTED_MODE == host-only ]]; then
+        [[ $scope == 'config bbr' ]] || return 1
+        "$@" || return 1
+        [[ ! -e $CONFIG_DIR/node.json && ! -e $NODE_SECRET ]] || return 1
+        jq -e '.bbr == "yes" and .security == "no"' "$CONFIG_DIR/host.json" >/dev/null || return 1
+        printf 'TEST-HOST-ONLY\n'
+        return
+    fi
+    if [[ $EXPECTED_MODE == protection-only ]]; then
+        [[ $scope == 'config network' && -z $NODE_PORT && -z $PANEL_IPS ]] || return 1
+        "$@" || return 1
+        [[ ! -e $CONFIG_DIR/node.json && ! -e $NODE_SECRET ]] || return 1
+        jq -e '.security == "yes" and .ssh_port == 2202' "$CONFIG_DIR/host.json" >/dev/null || return 1
+        printf 'TEST-PROTECTION-ONLY\n'
+        return
+    fi
     [[ $NODE_PORT == 3333 && $NEW_NODE_SECRET == "$TEST_KEY" ]] || return 1
     if [[ $EXPECTED_MODE == full ]]; then
         [[ $NODE_DOMAIN == "${EXPECTED_DOMAIN:-}" && $SSH_PORT == 2202 &&
@@ -210,6 +232,10 @@ with Terminal() as terminal:
     terminal.enter("0")
     terminal.expect("Номер пункта →")
     terminal.enter("1")
+    terminal.expect("Установить или настроить ноду Remnawave (требуется Docker)? [Y/n]")
+    terminal.enter()
+    terminal.expect("Настроить входящие порты UFW и защиту SSH через Fail2Ban? [Y/n]")
+    terminal.enter()
     screen = terminal.expect("NODE_PORT из панели →")
     assert CLEAR in screen and "из Compose".encode() in screen
     assert "Адрес ноды →".encode() not in screen and "Домен self-steal →".encode() not in screen
@@ -226,7 +252,7 @@ with Terminal() as terminal:
     screen = terminal.expect(f"Введено {len(compose)} симв.")
     assert KEY_MARKER.encode() not in screen
     terminal.enter()
-    terminal.expect("Self-steal для REALITY (Nginx + Certbot)? [Y/n]")
+    terminal.expect("Настроить self-steal для REALITY (веб-сервер + Certbot)? [Y/n]")
     terminal.enter()
     terminal.expect("Домен self-steal →")
     terminal.enter("https://node.example.com")
@@ -249,6 +275,8 @@ with Terminal() as terminal:
     terminal.enter("nl")
     terminal.expect("Локальный порт SOCKS5 → [1080]")
     terminal.enter("1081")
+    terminal.expect("Добавить российские домены и IP в шаблон Psiphon? [y/N]")
+    terminal.enter("y")
     terminal.expect("Включить ночные автообновления (04:00)? [Y/n]")
     terminal.enter("n")
     terminal.expect("Порт SSH → [2202]")
@@ -274,11 +302,76 @@ with Terminal() as terminal:
     assert "›  Docker и образ ноды" in progress and "○  Контейнер Remnawave" in progress
     finished = without_ansi(screen.split(CLEAR)[-1])
     assert finished.count("✓") == 6 and "Установка завершена" in finished
-    assert "Откройте [2] → [9]" in finished and "Сеть ждёт подтверждения SSH" in finished
+    assert "Вставьте эти объекты в outbounds" in finished and '"port": 1081' in finished
+    assert "Вставьте эти правила в routing.rules" in finished
+    assert "geosite:category-ru" in finished and "geoip:ru" in finished
+    assert "Сеть ждёт подтверждения SSH" in finished
     terminal.enter()
     terminal.expect("Номер пункта →")
     terminal.enter("0")
     assert terminal.process.wait(timeout=5) == 0
+
+for component in ("none", "bbr", "psiphon", "protection"):
+    with Terminal(mode="protection-only" if component == "protection" else "host-only") as terminal:
+        terminal.expect("Номер пункта →")
+        terminal.enter("1")
+        terminal.expect("Установить или настроить ноду Remnawave (требуется Docker)?")
+        terminal.enter("n")
+        terminal.expect("Настроить входящие порты UFW и защиту SSH через Fail2Ban?")
+        terminal.enter("y" if component == "protection" else "n")
+        terminal.expect("Настроить self-steal для REALITY")
+        terminal.enter("n")
+        terminal.expect("Включить BBR и fq?")
+        terminal.enter("y" if component == "bbr" else "n")
+        terminal.expect("Отключить IPv6 на сервере?")
+        terminal.enter("n")
+        if component == "protection":
+            terminal.expect("Включить TrafficGuard")
+            terminal.enter("n")
+        terminal.expect("Настроить Gemini через Psiphon?")
+        terminal.enter("y" if component == "psiphon" else "n")
+        if component == "psiphon":
+            terminal.expect("Регион Psiphon")
+            terminal.enter("nl")
+            terminal.expect("Локальный порт SOCKS5")
+            terminal.enter("1081")
+            terminal.expect("Добавить российские домены и IP")
+            terminal.enter("y")
+        terminal.expect("Включить ночные автообновления")
+        terminal.enter("n")
+        if component == "protection":
+            terminal.expect("Порт SSH → [2202]")
+            terminal.enter()
+            terminal.expect("Входящие порты VPN")
+            terminal.enter("9443/tcp")
+            summary = without_ansi(terminal.expect("Начать установку?"))
+            assert "Установка  UFW и Fail2Ban" in summary
+            terminal.enter("y")
+            finished = without_ansi(terminal.expect("Enter — вернуться в меню"))
+            assert "TEST-PROTECTION-ONLY" in finished and "Docker и образ ноды" not in finished
+        elif component == "bbr":
+            summary = without_ansi(terminal.expect("Начать установку?"))
+            assert "Установка  BBR + fq" in summary
+            terminal.enter("y")
+            finished = without_ansi(terminal.expect("Enter — вернуться в меню"))
+            assert "TEST-HOST-ONLY" in finished and "TEST-BBR" in finished
+            assert "Docker и образ ноды" not in finished and "Пакеты защиты" not in finished
+        elif component == "psiphon":
+            summary = without_ansi(terminal.expect("Начать установку?"))
+            assert "Установка  Psiphon" in summary
+            terminal.enter("y")
+            finished = without_ansi(terminal.expect("Enter — вернуться в меню"))
+            assert "TEST-DOCKER" in finished and "TEST-PSIPHON" in finished
+            assert '"port": 1081' in finished and "geoip:ru" in finished
+            assert "TEST-HOST-ONLY" not in finished and "Пакеты защиты" not in finished
+        else:
+            finished = without_ansi(terminal.expect("Enter — вернуться в меню"))
+            assert "Ни один компонент не выбран." in finished
+            assert "Начать установку?" not in finished
+        terminal.enter()
+        terminal.expect("Номер пункта →")
+        terminal.enter("0")
+        assert terminal.process.wait(timeout=5) == 0
 
 base_inputs = ["NODE_PORT=3333", TEST_KEY, "n", "n", "n", "n"]
 network_inputs = ["", "192.0.2.25", "9443/tcp 2443/udp", "y", ""]

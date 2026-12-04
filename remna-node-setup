@@ -111,8 +111,8 @@ Remna Node Setup
   remna-node-setup auto-updates [enable|disable|status] Управлять автообновлениями
   remna-node-setup psiphon               Настроить локальный выход Psiphon
   remna-node-setup psiphon status        Проверить Psiphon
-  remna-node-setup psiphon profile [IP]  Сформировать шаблон Gemini для Remnawave
-  remna-node-setup psiphon profile-merge [IP]  Добавить ноду в JSON профиля из stdin
+  remna-node-setup psiphon profile [all|IP] [--ru]  Шаблон Gemini с опциональными правилами для RU
+  remna-node-setup psiphon profile-merge [all|IP] [--ru]  Обновить профиль Remnawave из stdin
   remna-node-setup update psiphon        Обновить управляемый Psiphon
   remna-node-setup rollback tool        Вернуть предыдущую версию скрипта
   remna-node-setup rollback            Отменить ожидающее подтверждения изменение

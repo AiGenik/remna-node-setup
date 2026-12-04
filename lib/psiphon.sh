@@ -454,8 +454,9 @@ psiphon_apply_settings() {
 }
 
 psiphon_configure() {
-    local PSIPHON_REGION PSIPHON_PORT consent
+    local PSIPHON_REGION PSIPHON_PORT consent ru=no
     psiphon_select_settings || return
+    if [[ $UI_INTERACTIVE == yes ]]; then ru=$(psiphon_choose_ru) || return; fi
     info "Psiphon будет доступен по TCP 127.0.0.1:$PSIPHON_PORT. HTTP-прокси отключён."
     consent=$(yes_no 'Установить или перенастроить Psiphon?' n) || return 1
     [[ $consent == yes ]] || return 0
@@ -463,8 +464,7 @@ psiphon_configure() {
     if ! command -v docker >/dev/null; then ui_run 'Docker для Psiphon' node_prepare_docker || return 1; fi
     psiphon_apply_settings "$PSIPHON_REGION" "$PSIPHON_PORT" || return 1
     psiphon_status || return 1
-    info 'Добавьте outbound в профиль Xray вручную. Для него используйте маршрутизацию TCP.'
-    psiphon_outbound "$PSIPHON_PORT"
+    psiphon_show_profile "$PSIPHON_PORT" "$ru"
 }
 
 psiphon_update() {

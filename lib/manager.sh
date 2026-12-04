@@ -128,41 +128,35 @@ show_panel_help() {
 }
 
 apply_installation() {
-    local mode=$1 image=$2 traffic_stage=$3
-    save_config && save_secret || return
-    if [[ $mode == full ]]; then
+    local image=$1 traffic_stage=$2
+    if [[ $install_node == yes || $has_node == yes ]]; then save_config || return
+    else _standalone_save || return; fi
+    if [[ $install_node == yes ]]; then save_secret || return; fi
+    if [[ $install_security == yes ]]; then
         ui_install_phase security_apply_current || return
     fi
-    ui_install_phase node_apply "$image" || return
-    if [[ $mode == full ]]; then
-        if [[ $ENABLE_SELFSTEAL == yes ]]; then
-            ui_install_phase selfsteal_apply || return
-        fi
-        if [[ $ENABLE_BBR == yes ]]; then
-            ui_install_phase bbr_apply || return
-        fi
-        if [[ ${DISABLE_IPV6:-no} == yes ]]; then
-            ui_install_phase ipv6_apply yes || return
-        fi
-        if [[ $ENABLE_TRAFFIC_GUARD == yes ]]; then
-            ui_install_phase traffic_guard_apply "$traffic_stage" || return
-        fi
+    if [[ $install_node == yes ]]; then
+        ui_install_phase node_apply "$image" || return
+        rm -f -- "$CONFIG_DIR/host.json" || return
     fi
-    rm -f -- "$CONFIG_DIR/host.json" || return
+    if [[ $install_selfsteal == yes ]]; then ui_install_phase selfsteal_apply || return; fi
+    if [[ $install_bbr == yes ]]; then ui_install_phase bbr_apply || return; fi
+    if [[ $install_ipv6 == yes ]]; then ui_install_phase ipv6_apply yes || return; fi
+    if [[ $install_guard == yes ]]; then ui_install_phase traffic_guard_apply "$traffic_stage" || return; fi
     ui_install_progress "$UI_PROGRESS_DONE"
 }
 
 apply_selected_installation() (
-    local scope=$1 mode=$2 image=$3 traffic_stage=''
-    if [[ $mode == full && $ENABLE_TRAFFIC_GUARD == yes ]]; then
+    local scope=$1 image=$2 traffic_stage=''
+    if [[ $install_guard == yes ]]; then
         traffic_stage=$(mktemp -d "$STATE_DIR/.traffic-guard.XXXXXX") || return
         trap 'rm -rf -- "$traffic_stage"' EXIT
         ui_install_phase traffic_guard_prepare "$traffic_stage" || return
     fi
-    if [[ $mode == full && $ENABLE_SELFSTEAL == yes ]]; then
+    if [[ $install_selfsteal == yes ]]; then
         release_wait_for_apt || return
     fi
-    run_change "$scope" apply_installation "$mode" "$image" "$traffic_stage"
+    run_change "$scope" apply_installation "$image" "$traffic_stage"
 )
 
 wizard_selfsteal_preflight() {
@@ -197,23 +191,38 @@ wizard_selfsteal_preflight() {
 }
 
 install_wizard() {
-    local mode=${1:-full} scope='config node' consent detected_port result=0
-    local steps=3 components='Docker, Remnawave Node'
-    local old_port='' had_selfsteal=no has_node=no has_host=no image vps_ips selfsteal_domain=''
-    local gemini=no gemini_default=yes auto_updates=no auto_default=yes ipv6_default=yes
+    local mode=${1:-full} scope=config consent detected_port result=0
+    local steps=3 node_steps=2 components=''
+    local old_port='' had_selfsteal=no has_node=no has_host=no image='' vps_ips selfsteal_domain=''
+    local install_node=yes install_security=no install_selfsteal=no install_bbr=no install_ipv6=no install_guard=no
+    local apply_host=no
+    local gemini=no psiphon_ru=no gemini_default=yes auto_updates=no auto_default=yes ipv6_default=yes
     local selfsteal_default=yes bbr_default=yes tg_default=yes
     local PSIPHON_REGION PSIPHON_PORT
     # shellcheck disable=SC2034 # The progress renderer reads the current wizard title.
     local UI_INSTALL_TITLE='Установка ноды'
     local UI_PROGRESS_DONE=0
-    local -a UI_INSTALL_PHASES=('Docker и образ ноды')
+    local -a UI_INSTALL_PHASES=() selected_components=()
     if [[ $mode == full ]]; then
         steps=6
-        scope+=' network'
         UI_INSTALL_TITLE='Полная установка ноды (всё под ключ)'
+        install_security=yes
+        if [[ $UI_INTERACTIVE == yes ]]; then
+            ui_section 'Состав установки'
+            install_node=$(yes_no '  Установить или настроить ноду Remnawave (требуется Docker)?' y) || return
+            install_security=$(yes_no '  Настроить входящие порты UFW и защиту SSH через Fail2Ban?' y) || return
+        fi
     fi
-    release_wait_for_apt || return
-    ui_run 'Подготовка VPS' apt_install_missing ca-certificates curl python3 iproute2 || return
+    if [[ $install_node == yes ]]; then
+        scope+=' node'
+        selected_components+=('Docker и Remnawave Node')
+        UI_INSTALL_PHASES+=('Docker и образ ноды')
+        release_wait_for_apt || return
+        ui_run 'Подготовка VPS' apt_install_missing ca-certificates curl python3 iproute2 || return
+    else
+        node_steps=0
+        steps=3
+    fi
 
     if load_config; then
         has_node=yes
@@ -230,23 +239,25 @@ install_wizard() {
     fi
     had_selfsteal=$ENABLE_SELFSTEAL
 
-    ui_step 1 'Служебный порт' "$steps"
-    info '  В панели → Ноды → Управление → +'
-    vps_ips=$(python3 "$PROJECT_DIR/lib/selfsteal-dns.py" --public-ips 2>/dev/null) || vps_ips=
-    if [[ -n $vps_ips ]]; then info "  IP VPS для карточки ноды · $vps_ips"; fi
-    info '  Скопируйте Node Port из Compose.'
-    NODE_PORT=$(wizard_input 'NODE_PORT из панели' "${old_port:-2222}" check_node_port) || return
-    if [[ $mode == node-only && $ENABLE_SECURITY == yes && $has_node == yes && $NODE_PORT != "$old_port" ]]; then
-        fail 'Чтобы сменить служебный порт в управляемом UFW, перенастройте ноду через полное меню.'
-        return 1
+    if [[ $install_node == yes ]]; then
+        ui_step 1 'Служебный порт' "$steps"
+        info '  В панели → Ноды → Управление → +'
+        vps_ips=$(python3 "$PROJECT_DIR/lib/selfsteal-dns.py" --public-ips 2>/dev/null) || vps_ips=
+        if [[ -n $vps_ips ]]; then info "  IP VPS для карточки ноды · $vps_ips"; fi
+        info '  Скопируйте Node Port из Compose.'
+        NODE_PORT=$(wizard_input 'NODE_PORT из панели' "${old_port:-2222}" check_node_port) || return
+        if [[ $install_security == no && $ENABLE_SECURITY == yes && $has_node == yes && $NODE_PORT != "$old_port" ]]; then
+            fail 'Чтобы сменить служебный порт в управляемом UFW, выберите настройку защиты вместе с нодой.'
+            return 1
+        fi
+
+        ui_step 2 'Ключ подключения' "$steps"
+        info '  Вставьте Secret Key из карточки ноды.'
+        ask_secret || return
     fi
 
-    ui_step 2 'Ключ подключения' "$steps"
-    info '  Вставьте Secret Key из карточки ноды.'
-    ask_secret || return
-
     if [[ $mode == full ]]; then
-        ui_step 3 'Профиль «Всё под ключ»' "$steps"
+        ui_step "$((node_steps + 1))" 'Профиль «Всё под ключ»' "$steps"
         if [[ $has_node == yes || $has_host == yes ]]; then
             selfsteal_default=$ENABLE_SELFSTEAL
             bbr_default=$ENABLE_BBR
@@ -255,81 +266,128 @@ install_wizard() {
             if ! psiphon_is_managed; then gemini_default=n; fi
             if declare -F auto_update_enabled >/dev/null && ! auto_update_enabled; then auto_default=n; fi
         fi
-        ENABLE_SELFSTEAL=$(yes_no '  Self-steal для REALITY (Nginx + Certbot)?' "$([[ $selfsteal_default == yes ]] && printf y || printf n)") || return
-        if [[ $ENABLE_SELFSTEAL == yes ]]; then
+        install_selfsteal=$(yes_no '  Настроить self-steal для REALITY (веб-сервер + Certbot)?' "$([[ $selfsteal_default == yes ]] && printf y || printf n)") || return
+        if [[ $install_selfsteal == yes ]]; then
+            ENABLE_SELFSTEAL=yes
             if valid_domain "$NODE_DOMAIN"; then selfsteal_domain=$NODE_DOMAIN; fi
             info '  Для HTTPS укажите домен, направленный на этот VPS.'
             NODE_DOMAIN=$(wizard_input 'Домен self-steal' "$selfsteal_domain" check_node_domain) || return
             SELFSTEAL_SERVER=$(select_selfsteal_server "$SELFSTEAL_SERVER") || return
         fi
-        ENABLE_BBR=$(yes_no '  Включить BBR и fq?' "$([[ $bbr_default == yes ]] && printf y || printf n)") || return
-        DISABLE_IPV6=$(yes_no '  Отключить IPv6 на сервере?' "$([[ $ipv6_default == yes ]] && printf y || printf n)") || return
-        ENABLE_TRAFFIC_GUARD=$(yes_no '  Включить TrafficGuard (против сканеров)?' "$([[ $tg_default == yes ]] && printf y || printf n)") || return
+        install_bbr=$(yes_no '  Включить BBR и fq?' "$([[ $bbr_default == yes ]] && printf y || printf n)") || return
+        if [[ $install_bbr == yes ]]; then ENABLE_BBR=yes; fi
+        install_ipv6=$(yes_no '  Отключить IPv6 на сервере?' "$([[ $ipv6_default == yes ]] && printf y || printf n)") || return
+        if [[ $install_ipv6 == yes ]]; then DISABLE_IPV6=yes; fi
+        if [[ $install_security == yes ]] || security_ufw_active; then
+            install_guard=$(yes_no '  Включить TrafficGuard (против сканеров)?' "$([[ $tg_default == yes ]] && printf y || printf n)") || return
+            if [[ $install_guard == yes ]]; then ENABLE_TRAFFIC_GUARD=yes; fi
+        else
+            info '  Для установки TrafficGuard нужен активный UFW.'
+        fi
         gemini=$(yes_no '  Настроить Gemini через Psiphon?' "$([[ $gemini_default == yes ]] && printf y || printf n)") || return
-        if [[ $gemini == yes ]]; then psiphon_select_settings || return; fi
+        if [[ $gemini == yes ]]; then
+            psiphon_select_settings || return
+            if [[ $UI_INTERACTIVE == yes ]]; then psiphon_ru=$(psiphon_choose_ru) || return; fi
+        fi
         auto_updates=$(yes_no '  Включить ночные автообновления (04:00)?' "$([[ $auto_default == yes ]] && printf y || printf n)") || return
 
-        ui_step 4 'Порты и защита' "$steps"
-        if [[ $ENABLE_SECURITY == no && -z $VPN_PORTS ]]; then
-            VPN_PORTS=443/tcp
-            # shellcheck disable=SC2034 # A detected listener overrides this initial suggestion.
-            VPN_PORTS_SAVED=no
+        if [[ $install_node$install_security$install_selfsteal$install_bbr$install_ipv6$install_guard$gemini$auto_updates != *yes* ]]; then
+            info 'Ни один компонент не выбран.'
+            return 0
         fi
-        ENABLE_SECURITY=yes
-        get_admin_ip || return
-        detected_port=$(detect_ssh_port "$SSH_PORT") || return
-        SSH_PORT=$(wizard_input 'Порт SSH' "${detected_port:-22}" check_ssh_port "$detected_port") || return
-        ADMIN_IPS=${ADMIN_IPS:-$ADMIN_IP}
-        if [[ $ENABLE_TRAFFIC_GUARD == yes && -z ${ADMIN_IP:-}${ADMIN_IPS:-} ]]; then
-            ADMIN_IPS=$(wizard_input 'Доверенный IP для SSH' '' normalize_ips network) || return
-            [[ -n $ADMIN_IPS ]] || { fail 'Для TrafficGuard нужен доверенный IP или подсеть.'; return 1; }
+        if [[ $install_node == no && $install_security$install_selfsteal$install_guard$gemini == *yes* ]]; then
+            release_wait_for_apt || return
+            ui_run 'Подготовка VPS' apt_install_missing ca-certificates curl python3 iproute2 || return
         fi
-        PANEL_IPS=$(ask_panel_ips "$PANEL_IPS") || return
-        if [[ $ENABLE_SELFSTEAL == yes ]]; then info '  Первый TCP-порт — для REALITY.'; fi
-        VPN_PORTS=$(security_prompt_vpn_ports "$VPN_PORTS") || return
-        security_preflight || return
-        components+=', UFW, Fail2Ban'
-        if [[ $ENABLE_SELFSTEAL == yes ]]; then
+        ui_step "$((node_steps + 2))" 'Порты и защита' "$steps"
+        if [[ $install_security == yes ]]; then
+            if [[ $install_node == no && $has_node == no ]] && _node_external_inspect; then
+                if valid_port "${_NODE_EXT_PORT:-}"; then NODE_PORT=$_NODE_EXT_PORT; fi
+            fi
+            if [[ $ENABLE_SECURITY == no && -z $VPN_PORTS ]]; then
+                VPN_PORTS=443/tcp
+                # shellcheck disable=SC2034 # A detected listener overrides this initial suggestion.
+                VPN_PORTS_SAVED=no
+            fi
+            ENABLE_SECURITY=yes
+            get_admin_ip || return
+            detected_port=$(detect_ssh_port "$SSH_PORT") || return
+            SSH_PORT=$(wizard_input 'Порт SSH' "${detected_port:-22}" check_ssh_port "$detected_port") || return
+            ADMIN_IPS=${ADMIN_IPS:-$ADMIN_IP}
+            if [[ -n $NODE_PORT ]]; then
+                if [[ -z $PANEL_IPS && $install_node == no ]]; then
+                    PANEL_IPS=$(security_ufw_panel_ips_for_port "$NODE_PORT" 2>/dev/null || :)
+                fi
+                PANEL_IPS=$(ask_panel_ips "$PANEL_IPS") || return
+            fi
+            if [[ $ENABLE_SELFSTEAL == yes ]]; then info '  Первый TCP-порт — для REALITY.'; fi
+            VPN_PORTS=$(security_prompt_vpn_ports "$VPN_PORTS") || return
+            security_preflight || return
+            selected_components+=('UFW и Fail2Ban')
+            UI_INSTALL_PHASES+=('Пакеты защиты')
+        elif [[ $install_guard == yes ]]; then
+            get_admin_ip || return
+            UI_INSTALL_PHASES+=('Пакеты TrafficGuard')
+        fi
+        if [[ $install_guard == yes ]]; then
+            if [[ -z ${ADMIN_IP:-}${ADMIN_IPS:-} ]]; then
+                ADMIN_IPS=$(wizard_input 'Доверенный IP для SSH' '' normalize_ips network) || return
+                [[ -n $ADMIN_IPS ]] || { fail 'Для TrafficGuard нужен доверенный IP или подсеть.'; return 1; }
+            fi
+            ADMIN_IPS=${ADMIN_IPS:-$ADMIN_IP}
+            UI_INSTALL_PHASES+=('Проверка версии и базы TrafficGuard')
+        fi
+        if [[ $install_security == yes || $install_guard == yes ]]; then scope+=' network'; fi
+        if [[ $install_security == yes ]]; then UI_INSTALL_PHASES+=('UFW и Fail2Ban'); fi
+        if [[ $install_node == yes ]]; then UI_INSTALL_PHASES+=('Контейнер Remnawave'); fi
+        if [[ $install_selfsteal == yes ]]; then
             wizard_selfsteal_preflight "$had_selfsteal" || result=$?
             if (( result == 2 )); then return 0; fi
             if (( result != 0 )); then return "$result"; fi
+            install_selfsteal=$ENABLE_SELFSTEAL
         fi
-        UI_INSTALL_PHASES+=('Пакеты защиты')
-        if [[ $ENABLE_TRAFFIC_GUARD == yes ]]; then UI_INSTALL_PHASES+=('Проверка версии и базы TrafficGuard'); fi
-        UI_INSTALL_PHASES+=('UFW и Fail2Ban' 'Контейнер Remnawave')
-        if [[ $ENABLE_SELFSTEAL == yes ]]; then
+        if [[ $install_selfsteal == yes ]]; then
             scope+=' selfsteal'
-            components+=", $SELFSTEAL_SERVER"
+            selected_components+=("self-steal ($SELFSTEAL_SERVER)")
             UI_INSTALL_PHASES+=("HTTPS и сертификат ($SELFSTEAL_SERVER)")
+            if [[ $install_security == no ]] && security_ufw_active; then
+                info '  Проверьте, что действующий UFW пропускает TCP 80 для выпуска сертификата.'
+            fi
         fi
-        if [[ $ENABLE_BBR == yes ]]; then
+        if [[ $install_bbr == yes ]]; then
             scope+=' bbr'
-            components+=', BBR + fq'
+            selected_components+=('BBR + fq')
             UI_INSTALL_PHASES+=('Настройка BBR и fq')
         fi
-        if [[ $DISABLE_IPV6 == yes ]]; then
+        if [[ $install_ipv6 == yes ]]; then
             scope+=' ipv6'
-            components+=', IPv6 выкл'
+            if ! has_scope "$scope" selfsteal &&
+               declare -F _selfsteal_nginx_owned_config >/dev/null && _selfsteal_nginx_owned_config; then
+                scope+=' selfsteal'
+            fi
+            selected_components+=('отключение IPv6')
             UI_INSTALL_PHASES+=('Отключение IPv6')
         fi
-        if [[ $ENABLE_TRAFFIC_GUARD == yes ]]; then
-            components+=', TrafficGuard'
+        if [[ $install_guard == yes ]]; then
+            selected_components+=('TrafficGuard')
             UI_INSTALL_PHASES+=('Применение базы TrafficGuard')
         fi
         if [[ $gemini == yes ]]; then
-            components+=', Psiphon (Gemini)'
+            if [[ $install_node == no ]]; then UI_INSTALL_PHASES+=('Docker для Psiphon'); fi
+            selected_components+=('Psiphon (Gemini)')
             UI_INSTALL_PHASES+=('Gemini через Psiphon')
         fi
         if [[ $auto_updates == yes ]]; then
-            components+=', автообновления'
+            selected_components+=('автообновления')
             UI_INSTALL_PHASES+=('Ночные автообновления')
         fi
     else
         UI_INSTALL_PHASES+=('Контейнер Remnawave')
     fi
 
-    node_preflight || return
-    if [[ $mode == full ]]; then
+    if (( ${#selected_components[@]} == 0 )); then info 'Ни один компонент не выбран.'; return 0; fi
+    if [[ $install_node == yes ]]; then node_preflight || return; fi
+    if [[ $mode == full && $install_node == yes ]]; then
         ui_step 5 'Проверка соединения' "$steps"
         if ! port_preflight install "$NODE_PORT" "$VPN_PORTS" "$PANEL_IPS" "$NODE_DOMAIN"; then
             if [[ $UI_INTERACTIVE != yes ]]; then return 1; fi
@@ -339,39 +397,51 @@ install_wizard() {
     fi
     ui_step "$steps" 'Проверка настроек' "$steps"
     if [[ -n $NODE_DOMAIN ]]; then info "  Адрес      $NODE_DOMAIN"; fi
-    info "  Node Port  $NODE_PORT/tcp"
-    if [[ $mode == full ]]; then
-        info "  IP панели  $PANEL_IPS"
+    if [[ $install_node == yes ]]; then info "  Node Port  $NODE_PORT/tcp"; fi
+    if [[ $install_security == yes ]]; then
+        if [[ -n $PANEL_IPS ]]; then info "  IP панели  $PANEL_IPS"; fi
         info "  SSH        $SSH_PORT/tcp"
         info "  VPN        ${VPN_PORTS:-будут настроены позже}"
-        info "  IPv6       $([[ $DISABLE_IPV6 == yes ]] && printf 'отключён' || printf 'включён')"
         if [[ $ENABLE_SELFSTEAL == yes ]]; then info '  ACME       80/tcp (webroot)'; fi
-        if [[ $gemini == yes ]]; then
-            info "  Gemini     Psiphon (${PSIPHON_REGION:-auto}) · 127.0.0.1:$PSIPHON_PORT"
-        fi
-    elif [[ $ENABLE_SECURITY == no || -z $PANEL_IPS ]]; then
-        info "  В firewall разрешите $NODE_PORT/tcp только с IP панели."
+    elif [[ $install_node == yes && ( $ENABLE_SECURITY == no || -z $PANEL_IPS ) ]]; then
+        info "  В firewall разрешите TCP $NODE_PORT только с IP панели."
     fi
-    info "  Установка  $components"
+    if [[ $gemini == yes ]]; then
+        info "  Gemini     Psiphon (${PSIPHON_REGION:-auto}) · 127.0.0.1:$PSIPHON_PORT"
+        if [[ $psiphon_ru == yes ]]; then info '  Шаблон     Gemini и российские домены/IP'; fi
+    fi
+    components=$(printf '%s, ' "${selected_components[@]}")
+    info "  Установка  ${components%, }"
     printf '\n'
     consent=$(yes_no '  Начать установку?' y) || return
     [[ $consent == yes ]] || { info 'Установка отменена.'; return 0; }
     if [[ $UI_CLEAR == yes ]]; then ui_install_progress "$UI_PROGRESS_DONE"; else ui_screen "$UI_INSTALL_TITLE"; fi
-    image=$(node_release_image) || return
-    ui_install_phase node_prepare_image "$image" || return
-    if [[ $mode == full ]]; then ui_install_phase prepare_security || return; fi
-    apply_selected_installation "$scope" "$mode" "$image" || return
-    if [[ $gemini == yes || $auto_updates == yes ]]; then
+    if [[ $install_node == yes ]]; then
+        image=$(node_release_image) || return
+        ui_install_phase node_prepare_image "$image" || return
+    fi
+    if [[ $install_security == yes ]]; then
+        ui_install_phase prepare_security || return
+    elif [[ $install_guard == yes ]]; then
+        ui_install_phase apt_install_missing ipset iptables || return
+    fi
+    if [[ $install_node$install_security$install_selfsteal$install_bbr$install_ipv6$install_guard == *yes* ]]; then
+        apply_host=yes
+        apply_selected_installation "$scope" "$image" || return
+    fi
+    if [[ $apply_host == yes && ( $gemini == yes || $auto_updates == yes ) ]]; then
         local tail_phases=0
         if [[ $gemini == yes ]]; then tail_phases=$((tail_phases + 1)); fi
+        if [[ $gemini == yes && $install_node == no ]]; then tail_phases=$((tail_phases + 1)); fi
         if [[ $auto_updates == yes ]]; then tail_phases=$((tail_phases + 1)); fi
-        # apply_selected_installation updates UI_PROGRESS_DONE inside a subshell.
+        # The transaction updates UI_PROGRESS_DONE inside a subshell.
         UI_PROGRESS_DONE=$((${#UI_INSTALL_PHASES[@]} - tail_phases))
     fi
     if [[ $gemini == yes ]]; then
+        if [[ $install_node == no ]]; then ui_install_phase node_prepare_docker || return; fi
         if ! ui_install_phase psiphon_apply_settings "$PSIPHON_REGION" "$PSIPHON_PORT"; then
-            warn 'Нода настроена. Повторите настройку Gemini в [2] → [8] после подтверждения SSH.'
-            if [[ $UI_CLEAR == yes ]]; then ui_network_confirmation; fi
+            warn 'Не удалось настроить Psiphon. Повторите настройку Gemini в [2] → [8].'
+            if [[ $UI_CLEAR == yes ]] && has_scope "$scope" network; then ui_network_confirmation; fi
             return 1
         fi
         ui_install_progress "$UI_PROGRESS_DONE"
@@ -382,13 +452,13 @@ install_wizard() {
     fi
     printf '\n'
     ui_section 'Установка завершена'
-    if [[ $mode == full && $ENABLE_TRAFFIC_GUARD == yes ]]; then traffic_guard_status; fi
-    show_panel_help
+    if [[ $install_guard == yes ]]; then traffic_guard_status; fi
+    if [[ $install_node == yes ]]; then show_panel_help; fi
     if [[ $gemini == yes ]]; then
         printf '\n'
-        ui_section 'Gemini через Psiphon'
-        info '  Откройте [2] → [9] и добавьте шаблон в профиль ноды в Remnawave.'
-        if [[ $UI_CLEAR == yes ]]; then
+        ui_section 'Профиль Remnawave для Psiphon'
+        psiphon_show_profile "$PSIPHON_PORT" "$psiphon_ru" || return
+        if [[ $UI_CLEAR == yes ]] && has_scope "$scope" network; then
             printf '\n'
             ui_network_confirmation
         fi
@@ -1010,8 +1080,8 @@ dispatch() (
         psiphon)
             case "$target" in
                 status) [[ $# == 2 ]] || return 2; psiphon_status; return ;;
-                profile) [[ $# -le 3 ]] || return 2; psiphon_profile "${3-}"; return ;;
-                profile-merge) [[ $# -le 3 ]] || return 2; psiphon_profile_merge "${3-}"; return ;;
+                profile) psiphon_profile "${@:3}"; return ;;
+                profile-merge) psiphon_profile_merge "${@:3}"; return ;;
             esac
             ;;
     esac
