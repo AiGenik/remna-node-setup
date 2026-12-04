@@ -12,24 +12,10 @@ check_probe_destination() {
     fi
 }
 
-panel_probe_source_ips() {
-    local host=$1 address addresses=
-    if addresses=$(normalize_ips "$host" 2>/dev/null) && [[ -n $addresses ]]; then
-        printf '%s\n' "$addresses"
-        return
-    fi
-    valid_domain "$host" || return 1
-    while read -r address; do
-        if address=$(normalize_ips "$address" 2>/dev/null) && [[ -n $address && " $addresses " != *" $address "* ]]; then
-            addresses+=${addresses:+ }$address
-        fi
-    done < <(timeout 3 getent ahosts "$host" | awk '$2 == "STREAM" { print $1 }')
-    [[ -n $addresses ]] && printf '%s\n' "$addresses"
-}
-
 port_preflight() {
     local mode=$1 node_port=$2 vpn_ports=$3 source_ips=$4 destination=$5
     local entry port protocol options listeners label result=0 active xray_ports running_node=no
+    local auto_source=no
     local -a ports=("$node_port/tcp") probe_ports=() probe_udp=() busy_ports=() selected=()
     local -A seen=()
     read -r -a selected <<< "$vpn_ports"
@@ -89,7 +75,22 @@ port_preflight() {
 
     if [[ -n ${SSH_PANEL_PROBE_HOST:-} ]]; then
         info "  Тест автоматически запустится с панели для $SSH_PANEL_PROBE_HOST."
-        active=$(yes_no '  Запустить проверку с панели?' y) || return
+        if [[ $mode == standalone ]] && (( ${#probe_ports[@]} + ${#probe_udp[@]} > 0 )); then
+            info '  Enter — проверить с выбранной SSH-панели. Можно ввести исходящий IP вручную.'
+            if [[ -n $source_ips ]]; then info "  Сохранённый IP панели · $source_ips"; fi
+            active=no
+            while active=$(prompt '  Проверить с панели (IP для ручного ввода, n — пропустить) →'); do
+                case "${active,,}" in
+                    ''|y|yes) auto_source=yes; source_ips=; active=yes; break ;;
+                    n|no) active=no; break ;;
+                    *)
+                        if source_ips=$(check_panel_ips "$active"); then active=yes; break; fi
+                        ;;
+                esac
+            done
+        else
+            active=$(yes_no '  Запустить проверку с панели?' y) || return
+        fi
     else
         info '  Ручная проверка.'
         info '  С компьютера · rns (или remna-ssh --panel)'
@@ -104,23 +105,10 @@ port_preflight() {
             return 1
         fi
         if [[ $running_node == yes ]]; then tls=$node_port; fi
-        if (( ${#probe_ports[@]} > 0 || ${#probe_udp[@]} > 0 || ${#busy_ports[@]} > 0 )); then
-            if [[ $mode == standalone ]]; then
-                if [[ -z $source_ips ]]; then
-                    source_ips=$(panel_probe_source_ips "${SSH_PANEL_SOURCE_HOST:-}") || source_ips=
-                    if [[ -n $source_ips ]]; then
-                        info "  Предложен адрес выбранной SSH-панели · $SSH_PANEL_SOURCE_HOST"
-                    fi
-                fi
-                if [[ -n $source_ips ]]; then
-                    info '  Enter — использовать предложенный IP. Если панель выходит через другой IP, введите его.'
-                    source_ips=$(wizard_input 'Исходящий IP панели' "$source_ips" check_panel_ips) || return
-                else
-                    source_ips=$(ask_panel_ips '') || return
-                fi
-            elif [[ -z $source_ips ]]; then
-                source_ips=$(ask_panel_ips '') || return
-            fi
+        if [[ $auto_source == yes ]]; then
+            extra_args+=(--auto-source)
+        elif (( ${#probe_ports[@]} > 0 || ${#probe_udp[@]} > 0 )); then
+            if [[ -z $source_ips ]]; then source_ips=$(ask_panel_ips '') || return; fi
             source_ips=$(check_panel_ips "$source_ips") || return
         fi
         if (( ${#probe_udp[@]} > 0 )); then

@@ -3,6 +3,7 @@ from pathlib import Path
 import socket
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 
@@ -18,11 +19,16 @@ import sys
 
 args = sys.argv[1:]
 if args[0] == "-G":
-    print("hostname " + ("192.0.2.25" if args[-1] == "panel-alias" else "127.0.0.1"))
+    panel_host = "panel.example.invalid" if os.environ.get("REMNA_TEST_PREFLIGHT") else "192.0.2.25"
+    print("hostname " + (panel_host if args[-1] == "panel-alias" else "127.0.0.1"))
 elif args[-2] == "panel-alias":
     assert "BatchMode=yes" in args and "ControlPath=none" in args and "ForwardAgent=no" in args
     command = shlex.split(args[-1])
-    assert command[:4] == ["python3", "-I", "-", "127.0.0.1"]
+    assert command[:3] == ["python3", "-I", "-"]
+    if os.environ.get("REMNA_TEST_PREFLIGHT"):
+        assert command[3] == "--extra" and command[5] == "127.0.0.1"
+    else:
+        assert command[3] == "127.0.0.1"
     with open(os.environ["REMNA_PANEL_TRACE"], "a") as trace:
         trace.write("panel\\n")
     os.execvp(command[0], command)
@@ -30,6 +36,8 @@ else:
     assert args[-2] == "node-alias" and args[0] == "-tt"
     command = args[-1].replace("/usr/local/bin/remna-node-setup", shlex.quote(os.environ["REMNA_TEST_TOOL"]))
     command = command.replace("exec sudo ", "exec ")
+    if os.environ.get("REMNA_TEST_PREFLIGHT"):
+        os.execvp("sh", ["sh", "-c", command])
     for supports_hint in ("yes", "no"):
         result = subprocess.check_output(["sh", "-c", command], text=True,
                                          env={**os.environ, "REMNA_TEST_SUPPORTS_HINT": supports_hint})
@@ -138,5 +146,33 @@ with tempfile.TemporaryDirectory() as directory:
     report = stalled.stdout.decode()
     assert "TCP открыт, TLS не ответил вовремя.\r\n" in report, report
     assert "timed out" not in report and "_ssl" not in report
+
+    if sys.platform.startswith("linux"):
+        # A selected SSH alias with no usable address hint still starts the real
+        # preflight and exchanges TCP/UDP data through the launcher relay.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp_socket:
+            udp_socket.bind(("127.0.0.1", 0))
+            udp_port = str(udp_socket.getsockname()[1])
+        tool.write_text(
+            '#!/usr/bin/env bash\n'
+            'set -euo pipefail\n'
+            '[[ $1 != --supports-panel-source-host ]] || exit 1\n'
+            'source lib/common.sh\nsource lib/ui.sh\nsource lib/manager.sh\nsource lib/port-preflight.sh\n'
+            'security_detect_vpn_ports() { :; }\nss() { :; }\n'
+            'PROJECT_DIR=$PWD\nUI_INTERACTIVE=yes\nUI_BOLD=\nUI_RESET=\nENABLE_SELFSTEAL=no\n'
+            'SSH_MENU_TICKET=$2\nSSH_PANEL_PROBE_HOST=$4\n'
+            'port_preflight standalone "$REMNA_TEST_PORT" "$REMNA_TEST_UDP/udp" "" ""\n',
+            encoding="utf-8",
+        )
+        preflight = subprocess.run(
+            ["bash", str(ROOT / "remna-ssh"), "--panel", "panel-alias", "node-alias"],
+            cwd=ROOT, input="\n", text=True, capture_output=True, timeout=12,
+            env={**env, "REMNA_TEST_PORT": free_port(), "REMNA_TEST_UDP": udp_port, "REMNA_TEST_PREFLIGHT": "yes"},
+        )
+        assert preflight.returncode == 0, (preflight.stdout, preflight.stderr)
+        assert "Данные прошли в обе стороны." in preflight.stdout
+        assert "UDP-пакеты прошли в обе стороны." in preflight.stdout
+        assert "Исходящий IP панели · 127.0.0.1" in preflight.stdout
+        assert "IP панели →" not in preflight.stderr and "api.ipify.org" not in preflight.stderr
 
 print("Проверены автоматический запуск, выравнивание отчёта и причины ошибок на русском.")

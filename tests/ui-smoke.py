@@ -31,11 +31,6 @@ if [[ -n ${TEST_PANEL_HOST:-} ]]; then
     SSH_PANEL_SOURCE_HOST=$TEST_PANEL_HOST
     SSH_PANEL_PROBE_HOST=node.example.com
     SSH_MENU_TICKET=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-    getent() {
-        [[ $* == 'ahosts panel.example.com' ]] || return 1
-        printf '%s\n' '192.0.2.25 STREAM panel.example.com' '192.0.2.25 DGRAM'
-    }
-    timeout() { shift; "$@"; }
     python3() {
         if [[ $1 == "$PROJECT_DIR/lib/port-probe.py" ]]; then
             shift
@@ -426,27 +421,24 @@ with Terminal() as terminal:
     terminal.enter("q")
     assert terminal.process.wait(timeout=5) == 0
 
-for host, entered, expected in (
-    ("192.0.2.25", "", "192.0.2.25"),
-    ("panel.example.com", "198.51.100.40", "198.51.100.40"),
-    ("missing.example.com", "198.51.100.40", "198.51.100.40"),
+for entered, expected in (
+    ("", ""),
+    ("198.51.100.40", "198.51.100.40"),
 ):
-    with Terminal(panel_host=host) as terminal:
+    with Terminal(panel_host="panel.example.invalid") as terminal:
         terminal.expect("Номер пункта →")
         terminal.enter("4")
         terminal.expect("Node Port из карточки ноды → [2222]")
         terminal.enter()
         terminal.expect("Порты VPN (TCP/UDP) → [443/tcp 9443/tcp]")
         terminal.enter()
-        terminal.expect("Запустить проверку с панели? [Y/n]")
-        terminal.enter()
-        if host == "missing.example.com":
-            terminal.expect("IP панели →")
-        else:
-            terminal.expect("Исходящий IP панели → [192.0.2.25]")
+        terminal.expect("Проверить с панели (IP для ручного ввода, n — пропустить) →")
         terminal.enter(entered)
-        terminal.expect(f"node.example.com {expected} 2222 443 9443")
-        terminal.expect(f"TEST-PROBE --outbound {expected}")
+        if expected:
+            terminal.expect(f"node.example.com {expected} 2222 443 9443")
+            terminal.expect(f"TEST-PROBE --outbound {expected}")
+        else:
+            terminal.expect("--auto-source node.example.com  2222 443 9443")
         terminal.expect("Enter — вернуться в меню")
         terminal.enter()
         terminal.expect("Номер пункта →")

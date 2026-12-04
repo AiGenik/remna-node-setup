@@ -93,7 +93,9 @@ def check_outbound(ips, probe_ports=(443, 80, 22, 2222)):
 
 
 async def probe(host, sources, ports, seconds=SECONDS, *, ticket=None, tls_port=None,
-                udp_ports=(), busy_ports=()):
+                udp_ports=(), busy_ports=(), auto_source=False):
+    if auto_source and (ticket is None or sources):
+        raise ValueError("Automatic source discovery requires a launcher ticket and no fixed IPs")
     token = secrets.token_hex(16)
     ack = token.encode()
     verify_tls = ticket is not None and tls_port is not None
@@ -104,9 +106,12 @@ async def probe(host, sources, ports, seconds=SECONDS, *, ticket=None, tls_port=
     received = set()
     passed = set()
     udp_passed = set()
+    observed_sources = set()
     tls_ok = False
     done = asyncio.Event()
     bind_addresses = sorted({"::" if ip.version == 6 else "0.0.0.0" for ip in sources})
+    if auto_source:
+        bind_addresses = ["0.0.0.0", "::"]
 
     def maybe_done():
         if passed == set(servers) and udp_passed == set(udp_transports):
@@ -125,9 +130,10 @@ async def probe(host, sources, ports, seconds=SECONDS, *, ticket=None, tls_port=
                 remote = ipaddress.ip_address(addr[0])
                 if isinstance(remote, ipaddress.IPv6Address) and remote.ipv4_mapped:
                     remote = remote.ipv4_mapped
-                if remote not in sources or data != payload:
+                if (not auto_source and remote not in sources) or data != payload:
                     return
                 self.transport.sendto(payload, addr)
+                observed_sources.add(remote)
                 if self.port not in udp_passed:
                     udp_passed.add(self.port)
                     if ticket is None:
@@ -142,9 +148,10 @@ async def probe(host, sources, ports, seconds=SECONDS, *, ticket=None, tls_port=
             remote = ipaddress.ip_address(writer.get_extra_info("peername")[0])
             if isinstance(remote, ipaddress.IPv6Address) and remote.ipv4_mapped:
                 remote = remote.ipv4_mapped
-            if remote not in sources:
+            if not auto_source and remote not in sources:
                 return
-            connected.add(port)
+            if not auto_source:
+                connected.add(port)
             async with asyncio.timeout(TRANSFER_SECONDS):
                 if await reader.readexactly(len(payload)) != payload:
                     return
@@ -160,6 +167,7 @@ async def probe(host, sources, ports, seconds=SECONDS, *, ticket=None, tls_port=
                     tls_ok = tls_ok or status == b"+"
                 writer.write(b"+")
                 await writer.drain()
+            observed_sources.add(remote)
             if port not in passed:
                 passed.add(port)
                 if ticket is None:
@@ -174,33 +182,46 @@ async def probe(host, sources, ports, seconds=SECONDS, *, ticket=None, tls_port=
         loop = asyncio.get_running_loop()
         for port in ports:
             listeners = []
-            try:
-                for address in bind_addresses:
+            for address in bind_addresses:
+                try:
                     listeners.append(await asyncio.start_server(
                         lambda r, w, port=port: exchange(r, w, port), address, port, limit=len(payload)
                     ))
-            except OSError as exc:
-                for listener in listeners:
-                    listener.close()
-                await asyncio.gather(*(listener.wait_closed() for listener in listeners))
-                if ticket is None:
-                    print(f"× {port}/tcp · не удалось запустить тест: {exc.strerror}", flush=True)
-            else:
+                except OSError as exc:
+                    if auto_source:
+                        continue
+                    for listener in listeners:
+                        listener.close()
+                    await asyncio.gather(*(listener.wait_closed() for listener in listeners))
+                    listeners.clear()
+                    if ticket is None:
+                        print(f"× {port}/tcp · не удалось запустить тест: {exc.strerror}", flush=True)
+                    break
+            if listeners:
                 servers[port] = listeners
         for port in udp_ports:
             transports = []
-            try:
-                for address in bind_addresses:
-                    transport, _ = await loop.create_datagram_endpoint(
-                        lambda port=port: UdpEcho(port), local_addr=(address, port)
-                    )
+            for address in bind_addresses:
+                try:
+                    family = socket.AF_INET6 if address == "::" else socket.AF_INET
+                    with socket.socket(family, socket.SOCK_DGRAM) as listener:
+                        if family == socket.AF_INET6:
+                            listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                        listener.bind((address, port))
+                        transport, _ = await loop.create_datagram_endpoint(
+                            lambda port=port: UdpEcho(port), sock=listener.dup()
+                        )
                     transports.append(transport)
-            except OSError as exc:
-                for transport in transports:
-                    transport.close()
-                if ticket is None:
-                    print(f"× {port}/udp · не удалось запустить тест: {exc.strerror}", flush=True)
-            else:
+                except OSError as exc:
+                    if auto_source:
+                        continue
+                    for transport in transports:
+                        transport.close()
+                    transports.clear()
+                    if ticket is None:
+                        print(f"× {port}/udp · не удалось запустить тест: {exc.strerror}", flush=True)
+                    break
+            if transports:
                 udp_transports[port] = transports
         if ticket is not None and (servers or udp_transports or tls_port is not None or busy_ports):
             request_panel(ticket, token, servers, tls_port, list(udp_transports), list(busy_ports))
@@ -262,6 +283,11 @@ async def probe(host, sources, ports, seconds=SECONDS, *, ticket=None, tls_port=
         for transports in udp_transports.values():
             for transport in transports:
                 transport.close()
+    if auto_source and observed_sources:
+        addresses = sorted(map(str, observed_sources))
+        print(f"  Исходящий IP панели · {', '.join(addresses)}")
+        print("  Проверка обратного маршрута нода → панель:")
+        check_outbound(addresses)
     return (
         passed == set(ports)
         and udp_passed == set(udp_ports)
@@ -277,6 +303,7 @@ if __name__ == "__main__":
     seconds = SECONDS
     udp_list = []
     busy_list = []
+    auto_source = False
     if arguments[:1] == ["--launcher"]:
         _, ticket, tls, *arguments = arguments
         tls_port = int(tls) or None
@@ -291,6 +318,9 @@ if __name__ == "__main__":
         elif item == "--busy" and index + 1 < len(arguments):
             busy_list = [int(p) for p in arguments[index + 1].split(",") if p]
             index += 2
+        elif item == "--auto-source":
+            auto_source = True
+            index += 1
         else:
             cleaned.append(item)
             index += 1
@@ -299,7 +329,7 @@ if __name__ == "__main__":
     try:
         sys.exit(not asyncio.run(probe(
             destination, allowed, list(map(int, numbers)), seconds,
-            ticket=ticket, tls_port=tls_port, udp_ports=udp_list, busy_ports=busy_list,
+            ticket=ticket, tls_port=tls_port, udp_ports=udp_list, busy_ports=busy_list, auto_source=auto_source,
         )))
     except KeyboardInterrupt:
         print("\nПроверка отменена.")

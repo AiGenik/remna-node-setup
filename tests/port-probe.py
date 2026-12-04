@@ -12,9 +12,11 @@ SERVER = '''
 import asyncio, ipaddress, runpy, sys
 path, source, mode, *ports = sys.argv[1:]
 probe = runpy.run_path(path)["probe"]
-ticket = "a" * 32 if mode == "auto" else None
-sys.exit(not asyncio.run(probe("127.0.0.1", {ipaddress.ip_address(source)}, list(map(int, ports)),
-                              2, ticket=ticket)))
+ticket = "a" * 32 if mode != "manual" else None
+auto_source = mode == "discover"
+sources = set() if auto_source else {ipaddress.ip_address(source)}
+sys.exit(not asyncio.run(probe("127.0.0.1", sources, list(map(int, ports)),
+                              2, ticket=ticket, auto_source=auto_source)))
 '''
 
 
@@ -69,6 +71,22 @@ with running("127.0.0.1", first_port) as (server, _, token):
         connection.sendall(token.encode() * 64)
     output, _ = server.communicate(timeout=4)
     assert server.returncode == 1 and "TCP открыт, тестовые данные не дошли целиком" in output
+
+with subprocess.Popen([sys.executable, "-u", "-c", SERVER, str(PROBE), "", "discover", str(first_port)],
+                      stdout=subprocess.PIPE) as server:
+    frame = bytearray()
+    for byte in iter(lambda: server.stdout.read(1), b""):
+        if byte == b"\x1f":
+            break
+        frame.extend(byte)
+    token = json.loads(frame.removeprefix(b"\x1e"))["token"]
+    wrong_token = ("1" if token[0] == "0" else "0") + token[1:]
+    with socket.create_connection(("127.0.0.1", first_port), timeout=2) as connection:
+        connection.sendall(wrong_token.encode() * 128)
+        assert connection.recv(1) == b""
+    output, _ = server.communicate(timeout=4)
+    assert server.returncode == 1
+    assert "Исходящий IP панели".encode() not in output
 
 with subprocess.Popen([sys.executable, "-u", "-c", SERVER, str(PROBE), "127.0.0.1", "auto", str(first_port)],
                       stdout=subprocess.PIPE) as server:
