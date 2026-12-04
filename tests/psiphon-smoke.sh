@@ -155,4 +155,50 @@ PSIPHON_INSTALLER_SHA256=${test_hash%% *}
 resolved=$(_psiphon_prepare_source "$stage_v15" 2>/dev/null)
 [[ $resolved == "$PSIPHON_UPSTREAM_VERSION"$'\t'"$PSIPHON_UPSTREAM_COMMIT"$'\t'"$PSIPHON_IMAGE" ]]
 
+(
+    # shellcheck source=lib/psiphon.sh
+    source "$PROJECT_DIR/lib/psiphon.sh"
+    _psiphon_environment="$fixture/test-environment"
+    _psiphon_install_paths=("$_psiphon_environment")
+    _psiphon_docker_ready() { return 0; }
+    _psiphon_verify() { return 0; }
+    ss() { return 0; }
+    dpkg() { command dpkg "$@"; }
+    path_snapshot() { touch "$fixture/changed"; return 1; }
+    write_marker() {
+        jq -n --arg version "$1" --arg commit "${2:-$PSIPHON_UPSTREAM_COMMIT}" --arg image "$PSIPHON_IMAGE" '{
+            schema: 1, upstream: "Chara-Freedom/vps-psiphon", version: $version, commit: $commit,
+            image: $image, region: "DE", port: 1081
+        }' > "$fixture/psiphon.json"
+        chmod 0600 "$fixture/psiphon.json"
+    }
+
+    write_marker "$PSIPHON_UPSTREAM_VERSION"
+    psiphon_update
+    [[ ! -e $fixture/changed ]]
+    [[ $(jq -r '.version' "$fixture/psiphon.json") == "$PSIPHON_UPSTREAM_VERSION" ]]
+
+    write_marker 1.4 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    psiphon_update
+    [[ ! -e $fixture/changed ]]
+    [[ $(jq -r '.version' "$fixture/psiphon.json") == 1.4 ]]
+    if _psiphon_install NL 1081; then exit 1; fi
+    [[ ! -e $fixture/changed ]]
+
+    systemctl() {
+        case $1 in
+            show) printf 'loaded\n' ;;
+            *) printf '%s\n' "$*" >> "$fixture/rollback" ;;
+        esac
+    }
+    _node_docker() { return 1; }
+    path_restore() { return 0; }
+    restore_service() { printf 'restore %s\n' "$*" >> "$fixture/rollback"; }
+    _psiphon_rollback_install "$fixture" yes yes yes no
+    grep -Fxq "stop $_psiphon_timer" "$fixture/rollback"
+    grep -Fxq "disable $_psiphon_timer" "$fixture/rollback"
+    grep -Fxq "restore $_psiphon_service yes yes" "$fixture/rollback"
+    grep -Fxq "restore $_psiphon_timer yes no" "$fixture/rollback"
+)
+
 printf '%s\n' 'psiphon-smoke OK'

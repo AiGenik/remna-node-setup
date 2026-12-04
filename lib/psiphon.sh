@@ -251,7 +251,8 @@ _psiphon_installer_image() {
 
 _psiphon_prepare_source() {
     local stage=$1 tag commit upstream_image adapted_version adapted_commit adapted_image
-    if tag=$(_psiphon_latest_release) && commit=$(_psiphon_tag_commit "$tag"); then
+    if tag=$(_psiphon_latest_release) && commit=$(_psiphon_tag_commit "$tag") &&
+        [[ $commit != "$PSIPHON_UPSTREAM_COMMIT" ]]; then
         if curl -q --proto '=https' --fail --silent --show-error --connect-timeout 8 --max-time 25 \
             --max-filesize 262144 --output "$stage/upstream.sh" \
             "https://raw.githubusercontent.com/Chara-Freedom/vps-psiphon/$commit/psiphon_install.sh" &&
@@ -265,11 +266,8 @@ _psiphon_prepare_source() {
             printf '%s\t%s\t%s\n' "$adapted_version" "$adapted_commit" "$adapted_image"
             return 0
         fi
-        warn "Свежий выпуск vps-psiphon ($tag) не прошёл проверку патчей безопасности; используется проверенная версия $PSIPHON_UPSTREAM_VERSION."
+        warn "Свежий выпуск vps-psiphon ($tag) не прошёл проверку адаптера. Проверенный резервный выпуск — $PSIPHON_UPSTREAM_VERSION."
     fi
-    _psiphon_download_installer "$stage/upstream.sh" || return 1
-    _psiphon_adapt_installer "$stage/upstream.sh" "$stage/install.sh" || return 1
-    bash -n "$stage/install.sh" || return 1
     printf '%s\t%s\t%s\n' "$PSIPHON_UPSTREAM_VERSION" "$PSIPHON_UPSTREAM_COMMIT" "$PSIPHON_IMAGE"
 }
 
@@ -326,27 +324,30 @@ PY
 
 _psiphon_rollback_install() {
     local backup=$1 old_active=$2 old_enabled=$3
+    local old_timer_active=$4 old_timer_enabled=$5
     local errors=0 state unit
     for unit in "$_psiphon_timer" "$_psiphon_watchdog" "$_psiphon_service"; do
         state=$(systemctl show -p LoadState --value "$unit") || { errors=1; continue; }
         if [[ $state != not-found ]]; then systemctl stop "$unit" || errors=1; fi
     done
-    if [[ $(enabled "$_psiphon_service") == yes ]]; then
-        systemctl disable "$_psiphon_service" || errors=1
-    fi
+    for unit in "$_psiphon_timer" "$_psiphon_service"; do
+        if [[ $(enabled "$unit") == yes ]]; then systemctl disable "$unit" || errors=1; fi
+    done
     if _node_docker container inspect vps-psiphon >/dev/null 2>&1; then
         _node_docker container rm --force vps-psiphon >/dev/null || errors=1
     fi
     path_restore "$backup" "${_psiphon_install_paths[@]}" || errors=1
     systemctl daemon-reload || errors=1
     restore_service "$_psiphon_service" "$old_active" "$old_enabled" || errors=1
+    restore_service "$_psiphon_timer" "$old_timer_active" "$old_timer_enabled" || errors=1
     return "$errors"
 }
 
 _psiphon_finish_install() {
-    local status=$1 stage=$2 touched=$3 old_active=$4 old_enabled=$5
+    local status=$1 stage=$2 touched=$3
+    shift 3
     if (( status != 0 )) && [[ $touched == yes ]]; then
-        if ! _psiphon_rollback_install "$stage" "$old_active" "$old_enabled"; then
+        if ! _psiphon_rollback_install "$stage" "$@"; then
             warn "Автоматический откат Psiphon завершился с ошибкой. Копия файлов сохранена в $stage."
             return
         fi
@@ -355,8 +356,9 @@ _psiphon_finish_install() {
 }
 
 _psiphon_install() (
-    local region=$1 port=$2 old_active old_enabled managed=no stage path listeners touched=no
-    local resolved target_version=$PSIPHON_UPSTREAM_VERSION target_commit=$PSIPHON_UPSTREAM_COMMIT target_image=$PSIPHON_IMAGE
+    local region=$1 port=$2 mode=${3:-configure} managed=no stage path listeners touched=no
+    local old_active=no old_enabled=no old_timer_active=no old_timer_enabled=no
+    local resolved target_version target_commit target_image installed old_version old_commit old_image
     _psiphon_docker_ready || return 1
     for path in "/etc/systemd/system/$_psiphon_service.d" "/etc/systemd/system/$_psiphon_timer.d"; do
         if [[ -e $path || -L $path ]]; then
@@ -379,16 +381,41 @@ _psiphon_install() (
         fail "Порт TCP $port занят. Укажите свободный порт SOCKS5."
         return 1
     fi
-    old_active=$(active "$_psiphon_service") || return 1
-    old_enabled=$(enabled "$_psiphon_service") || return 1
     stage=$(mktemp -d "$STATE_DIR/.psiphon.XXXXXX") || return 1
-    trap '_psiphon_finish_install "$?" "$stage" "$touched" "$old_active" "$old_enabled"' EXIT
+    trap '_psiphon_finish_install "$?" "$stage" "$touched" "$old_active" "$old_enabled" "$old_timer_active" "$old_timer_enabled"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
 
     resolved=$(_psiphon_prepare_source "$stage") || return 1
     IFS=$'\t' read -r target_version target_commit target_image <<< "$resolved"
+    if [[ $managed == yes ]]; then
+        installed=$(jq -er '[.version, .commit, .image] | @tsv' "$(_psiphon_marker)") || return 1
+        IFS=$'\t' read -r old_version old_commit old_image <<< "$installed"
+        if dpkg --compare-versions "$target_version" lt "$old_version"; then
+            if [[ $mode == update ]]; then
+                warn "Совместимого обновления для Psiphon $old_version пока нет."
+                return 0
+            fi
+            fail "Для перенастройки Psiphon $old_version нужен совместимый выпуск не старше установленного."
+            return 1
+        fi
+        if [[ $mode == update && $target_version == "$old_version" &&
+            $target_commit == "$old_commit" && $target_image == "$old_image" ]] &&
+            _psiphon_verify "$region" "$port" "$old_image"; then
+            info "Psiphon $old_version уже работает на выбранном совместимом выпуске."
+            return 0
+        fi
+    fi
+    if [[ $target_commit == "$PSIPHON_UPSTREAM_COMMIT" ]]; then
+        _psiphon_download_installer "$stage/upstream.sh" || return 1
+        _psiphon_adapt_installer "$stage/upstream.sh" "$stage/install.sh" || return 1
+        bash -n "$stage/install.sh" || return 1
+    fi
+    old_active=$(active "$_psiphon_service") || return 1
+    old_enabled=$(enabled "$_psiphon_service") || return 1
+    old_timer_active=$(active "$_psiphon_timer") || return 1
+    old_timer_enabled=$(enabled "$_psiphon_timer") || return 1
     path_snapshot "$stage" "${_psiphon_install_paths[@]}" || return 1
     touched=yes
     info "Настраивается Psiphon $target_version (автосмена региона + проверка браузером, 0 ГБ фонового трафика). Ожидание туннеля до 2 минут."
@@ -422,7 +449,8 @@ _psiphon_install() (
         schema: 1, upstream: "Chara-Freedom/vps-psiphon", version: $version, commit: $commit,
         image: $image, region: $region, port: $port
     }' > "$stage/marker.json" || return 1
-    chmod 0600 "$stage/marker.json" && mv -f -- "$stage/marker.json" "$(_psiphon_marker)"
+    chmod 0600 "$stage/marker.json" && mv -f -- "$stage/marker.json" "$(_psiphon_marker)" || return 1
+    if [[ $mode == update ]]; then info "Установлен совместимый выпуск Psiphon $target_version."; fi
 )
 
 psiphon_select_settings() {
@@ -460,15 +488,15 @@ psiphon_configure() {
     info "Psiphon будет доступен по TCP 127.0.0.1:$PSIPHON_PORT. HTTP-прокси отключён."
     consent=$(yes_no 'Установить или перенастроить Psiphon?' n) || return 1
     [[ $consent == yes ]] || return 0
-    apt_install_missing curl python3 iproute2 || return 1
+    ui_run 'Подготовка Psiphon' apt_install_missing curl python3 iproute2 || return
     if ! command -v docker >/dev/null; then ui_run 'Docker для Psiphon' node_prepare_docker || return 1; fi
-    psiphon_apply_settings "$PSIPHON_REGION" "$PSIPHON_PORT" || return 1
+    ui_run 'Установка и проверка Psiphon' psiphon_apply_settings "$PSIPHON_REGION" "$PSIPHON_PORT" || return
     psiphon_status || return 1
     psiphon_show_profile "$PSIPHON_PORT" "$ru"
 }
 
 psiphon_update() {
-    local marker region port image commit version latest latest_commit=''
+    local marker region port
     if ! psiphon_is_managed; then return 0; fi
     if [[ $(active "$_psiphon_service") != yes || $(enabled "$_psiphon_service") != yes ]]; then
         info 'Psiphon остановлен или выключен из автозагрузки. Обновление пропущено.'
@@ -477,33 +505,7 @@ psiphon_update() {
     marker=$(_psiphon_marker) || return 1
     region=$(_psiphon_env_region 2>/dev/null) || region=$(jq -r '.region' "$marker") || return 1
     port=$(jq -r '.port' "$marker") || return 1
-    image=$(jq -r '.image' "$marker") || return 1
-    commit=$(jq -r '.commit' "$marker") || return 1
-    version=$(jq -r '.version' "$marker") || return 1
-    if latest=$(_psiphon_latest_release 2>/dev/null) && latest_commit=$(_psiphon_tag_commit "$latest" 2>/dev/null); then
-        latest=${latest#v}
-        if [[ $commit == "$latest_commit" ]] && _psiphon_verify "$region" "$port" "$image"; then
-            info "Управляемый Psiphon $version уже актуален."
-            return 0
-        fi
-        if dpkg --compare-versions "$latest" ge "$version"; then
-            _psiphon_install "$region" "$port" || return 1
-            version=$(jq -r '.version' "$marker") || version=$latest
-            info "Psiphon обновлён до выпуска $version."
-            return 0
-        fi
-    fi
-    if dpkg --compare-versions "$PSIPHON_UPSTREAM_VERSION" lt "$version"; then
-        info "Установленный Psiphon $version уже актуален или новее встроенной версии."
-        return 0
-    fi
-    if [[ $commit == "$PSIPHON_UPSTREAM_COMMIT" && $image == "$PSIPHON_IMAGE" ]] &&
-        _psiphon_verify "$region" "$port" "$image"; then
-        info "Управляемый Psiphon $PSIPHON_UPSTREAM_VERSION уже актуален."
-        return 0
-    fi
-    _psiphon_install "$region" "$port" || return 1
-    info "Psiphon обновлён до проверенного выпуска $PSIPHON_UPSTREAM_VERSION."
+    _psiphon_install "$region" "$port" update
 }
 
 psiphon_update_action() {

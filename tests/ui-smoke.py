@@ -62,8 +62,15 @@ selfsteal_panel_help() { :; }
 node_release_image() { printf 'remnawave/node:3.4.6@sha256:%064d\n' 0; }
 node_prepare_image() {
     if [[ ${FAIL_IMAGE:-no} == yes ]]; then
+        printf 'TEST-ERROR-%s\n' {1..8} >&2
         printf 'TEST-IMAGE-FAILED\n' >&2
         return 1
+    fi
+    if [[ ${TEST_SLOW_IMAGE:-no} == yes ]]; then
+        printf 'TEST-LIVE-IMAGE\n'
+        sleep 3
+        touch "$STATE_DIR/image-finished"
+        printf 'TEST-IMAGE-FINISHED\n'
     fi
 }
 node_apply() { [[ $EXPECTED_MODE != host-only ]]; }
@@ -123,7 +130,10 @@ dispatch() {
         install) install_wizard "${2-}" ;;
         preflight) standalone_port_preflight ;;
         status) printf 'TEST-NODE-STATUS\n' ;;
-        versions) printf 'TEST-VERSIONS\n' ;;
+        versions)
+            printf 'TEST-VERSIONS\n'
+            if [[ -f $STATE_DIR/image-finished ]]; then printf 'TEST-IMAGE-COMPLETED\n'; fi
+            ;;
         audit) printf 'TEST-AUDIT\n' ;;
         update) [[ $2 == tool ]] ;;
     esac
@@ -147,7 +157,7 @@ ui_init
 
 class Terminal:
     def __init__(self, mode="full", fail_image=False, rows=24, columns=80, pending=False, no_color=False,
-                 panel_host=""):
+                 panel_host="", slow_image=False):
         self.mode = mode
         self.fail_image = fail_image
         self.rows = rows
@@ -155,6 +165,7 @@ class Terminal:
         self.pending = pending
         self.no_color = no_color
         self.panel_host = panel_host
+        self.slow_image = slow_image
 
     def __enter__(self):
         self.fd, slave = pty.openpty()
@@ -163,7 +174,8 @@ class Terminal:
         env = {**ENV, "EXPECTED_WEBSERVER": "nginx", "EXPECTED_MODE": self.mode,
                "EXPECTED_DOMAIN": "node.example.com" if self.mode == "full" else "",
                "FAIL_IMAGE": "yes" if self.fail_image else "no",
-               "TEST_PENDING": "yes" if self.pending else "no", "TEST_PANEL_HOST": self.panel_host}
+               "TEST_PENDING": "yes" if self.pending else "no", "TEST_PANEL_HOST": self.panel_host,
+               "TEST_SLOW_IMAGE": "yes" if self.slow_image else "no"}
         if self.no_color:
             env["NO_COLOR"] = "1"
         self.process = subprocess.Popen(
@@ -299,9 +311,9 @@ with Terminal() as terminal:
     screen = terminal.expect("Enter — вернуться в меню")
     progress = without_ansi(screen)
     assert "TEST-APPLIED" in progress and "1 / 6" in progress and "6 / 6" in progress
-    assert "›  Docker и образ ноды" in progress and "○  Контейнер Remnawave" in progress
+    assert "›  Docker и образ ноды" in progress and "›  Контейнер Remnawave" in progress
     finished = without_ansi(screen.split(CLEAR)[-1])
-    assert finished.count("✓") == 6 and "Установка завершена" in finished
+    assert 1 <= finished.count("✓") <= 2 and "Установка завершена" in finished
     assert "Вставьте эти объекты в outbounds" in finished and '"port": 1081' in finished
     assert "Вставьте эти правила в routing.rules" in finished
     assert "geosite:category-ru" in finished and "geoip:ru" in finished
@@ -430,7 +442,7 @@ with Terminal("node-only") as terminal:
     screen = terminal.expect("Enter — вернуться в меню")
     progress = without_ansi(screen)
     assert "TEST-APPLIED" in progress and "1 / 2" in progress and "2 / 2" in progress
-    assert without_ansi(screen.split(CLEAR)[-1]).count("✓") == 2
+    assert without_ansi(screen.split(CLEAR)[-1]).count("✓") == 1
     assert b"UFW" not in screen and b"Fail2Ban" not in screen and KEY_MARKER.encode() not in screen
     terminal.enter()
     terminal.expect("Номер пункта →")
@@ -440,8 +452,48 @@ with Terminal("node-only") as terminal:
 with Terminal("node-only", fail_image=True) as terminal:
     accept_minimal_install(terminal)
     screen = without_ansi(terminal.expect("Enter — вернуться в меню").split(CLEAR)[-1])
-    assert "×  Docker и образ ноды" in screen and "○  Контейнер Remnawave" in screen
+    assert "× Docker и образ ноды" in screen and "○  Контейнер Remnawave" in screen
     assert "TEST-IMAGE-FAILED" in screen and "Установка завершена" not in screen
+    assert "TEST-ERROR-5" not in screen and "TEST-ERROR-6" in screen
+    terminal.enter()
+    terminal.expect("Номер пункта →")
+    terminal.enter("q")
+    assert terminal.process.wait(timeout=5) == 0
+
+with Terminal("node-only") as terminal:
+    terminal.expect("Номер пункта →")
+    terminal.enter("2")
+    terminal.expect("Номер пункта →")
+    terminal.enter("1")
+    terminal.expect("NODE_PORT из панели →")
+    terminal.enter("3333")
+    terminal.expect("SECRET_KEY из панели →")
+    terminal.enter("q")
+    screen = without_ansi(terminal.expect("Номер пункта →"))
+    assert "Установка прервана." in screen and "[ 1] Всё под ключ" in screen
+    assert "Команда завершилась с ошибкой" not in screen
+    terminal.enter("1")
+    terminal.expect("Установить или настроить ноду Remnawave")
+    terminal.enter("q")
+    screen = without_ansi(terminal.expect("Номер пункта →"))
+    assert "Установка прервана." in screen and "NODE_PORT из панели" not in screen
+    terminal.enter("0")
+    assert terminal.process.wait(timeout=5) == 0
+
+with Terminal("node-only", slow_image=True, rows=30, columns=120) as terminal:
+    accept_minimal_install(terminal)
+    terminal.expect("TEST-LIVE-IMAGE")
+    second_frame = terminal.expect("TEST-LIVE-IMAGE")
+    assert b"\x1b[s" not in second_frame and b"\n" not in second_frame
+    terminal.enter("q")
+    screen = without_ansi(terminal.expect("Номер пункта →"))
+    assert "Завершаю этап перед возвратом" in screen and "TEST-IMAGE-FINISHED" in screen
+    assert "Установка прервана." in screen and "TEST-APPLIED" not in screen
+    terminal.enter("5")
+    terminal.expect("Номер пункта →")
+    terminal.enter("1")
+    terminal.expect("TEST-IMAGE-COMPLETED")
+    terminal.expect("Enter — вернуться в меню")
     terminal.enter()
     terminal.expect("Номер пункта →")
     terminal.enter("q")

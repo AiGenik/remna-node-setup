@@ -395,7 +395,7 @@ run_network_worker() (
     # Both children get separate process groups. Only the mutating group
     # inherits the operation lock, including any unfinished descendants.
     set -m
-    (set +m; trap - EXIT INT TERM HUP; "$@") &
+    (set +m; trap - EXIT INT TERM HUP; UI_INSTALL_BACKGROUND=yes "$@") &
     worker=$!
     (
         exec 9<&-
@@ -417,7 +417,11 @@ run_network_worker() (
             warn 'Не удалось контролировать время выполнения. Останавливаю операцию.'
             return 124
         fi
-        sleep 0.25
+        if [[ -n ${UI_INSTALL_CANCEL_FILE:-} && $1 != restore_snapshot ]]; then
+            ui_install_tick
+        else
+            sleep 0.25
+        fi
     done
     if [[ ! -s $timed_out ]]; then wait "$worker" 2>/dev/null || result=$?; fi
     return "$result"
@@ -551,6 +555,7 @@ run_change() (
         confirmation=verified
         shift
     fi
+    ui_install_checkpoint || return
     id=$(capture_snapshot "$scope") || return
     info "Снимок $id."
     trap 'finish_change "$?" "$scope" "$id" "$changed" "$committed"' EXIT
@@ -569,6 +574,7 @@ run_change() (
         # over a worker that could still finish a write.
         if (( result == 125 )); then changed=no; fi
         if (( result != 0 )); then return "$result"; fi
+        ui_install_checkpoint || return
         if [[ $confirmation == verified ]]; then
             disarm_rollback || return
         else
@@ -576,6 +582,7 @@ run_change() (
         fi
     else
         "$@" || return
+        ui_install_checkpoint || return
     fi
     committed=yes
     if [[ $confirmation == ssh ]] && has_scope "$scope" network; then

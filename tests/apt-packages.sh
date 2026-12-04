@@ -45,6 +45,12 @@ SIMULATION=ok
     sleep() { SECONDS=$((SECONDS + 600)); }
     if release_wait_for_apt 2>"$errors"; then exit 1; fi
     grep -Fq 'APT всё ещё занят' "$errors"
+
+    UI_INSTALL_CANCEL_FILE=$test_dir/cancel
+    ui_install_input q || :
+    result=0
+    release_wait_for_apt 2>"$errors" || result=$?
+    [[ $result == 130 ]]
 )
 
 dpkg-query() {

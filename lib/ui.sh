@@ -241,18 +241,27 @@ ui_step() {
     local current=$1 total=$3
     ui_screen "$2" 'Установка'
     ui_progress_bar "$((current - 1))" "$current" "$total"
+    ui_install_exit_hint
 }
 
 ui_pause() {
+    local answer
     if [[ $UI_INTERACTIVE != yes ]]; then return 0; fi
-    printf '\n  %sEnter — %s%s ' "$UI_BOLD" "$1" "$UI_RESET" >&2
-    IFS= read -r
+    ui_install_checkpoint || return
+    printf '\n  %sEnter — %s%s' "$UI_BOLD" "$1" "$UI_RESET" >&2
+    if [[ ${2-} == main || -n ${UI_INSTALL_CANCEL_FILE:-} ]]; then
+        printf ' · q + Enter — в главное меню' >&2
+    fi
+    printf ' ' >&2
+    IFS= read -r answer || return
+    if [[ ${2-} == main && $answer == [qQ] ]]; then return 130; fi
+    ui_install_input "$answer"
 }
 
 _ui_live_tail() {
-    local file=$1 count=${2:-4} width=${3:-52}
+    local file=$1 count=${2:-4}
     [[ -s $file ]] || return 0
-    LC_ALL=C awk -v count="$count" -v width="$width" '
+    tail -n 32 -- "$file" 2>/dev/null | LC_ALL=C awk -v count="$count" '
         {
             gsub(/\033\[[0-9;?]*[A-Za-z]/, "")
             n = split($0, parts, /\r/)
@@ -266,67 +275,104 @@ _ui_live_tail() {
             start = total - count + 1
             if (start < 1) start = 1
             for (i = start; i <= total; i++) {
-                s = buf[i]
-                if (width > 1 && length(s) > width) s = substr(s, 1, width - 1) "..."
-                print s
+                print buf[i]
             }
         }
-    ' "$file" 2>/dev/null || :
+    ' 2>/dev/null || :
+}
+
+ui_install_exit_hint() {
+    if [[ -n ${UI_INSTALL_CANCEL_FILE:-} ]]; then
+        info '  q + Enter — в главное меню'
+    fi
+}
+
+ui_install_tick() {
+    local answer
+    if [[ -n ${UI_INSTALL_CANCEL_FILE:-} && -t 0 ]] && ui_install_checkpoint; then
+        if IFS= read -rs -t 0.25 answer; then ui_install_input "$answer" || :; fi
+    else
+        sleep 0.25
+    fi
 }
 
 ui_run() {
     local title=$1
     shift
-    if [[ ${UI_CLEAR:-no} != yes ]]; then
+    ui_install_checkpoint || return
+    if [[ ${UI_CLEAR:-no} != yes && -z ${UI_INSTALL_CANCEL_FILE:-} ]]; then
         printf '\n  %s\n' "$title"
         "$@"
         return
     fi
     (
         local output pid='' status=0 mark='✓' mark_color=${UI_OK:-$UI_BOLD}
-        local start=$SECONDS elapsed=0 spin='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏' frame=0 ch last='' max_line
+        local start=$SECONDS elapsed=0 last_elapsed=-1 last='' line limit=16 cancelling=no
+        local width=$((UI_COLUMNS - 1))
         output=$(mktemp) || return
         trap 'if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || :; fi; rm -f -- "$output"' EXIT
         "$@" </dev/null > "$output" 2>&1 &
         pid=$!
-        printf '  %s…%s %s' "$UI_MUTED" "$UI_RESET" "$title"
+        if [[ ${UI_INSTALL_PROGRESS:-no} == yes || -n ${UI_INSTALL_CANCEL_FILE:-} ]]; then limit=4; fi
+        if [[ $UI_CLEAR != yes ]]; then
+            printf '  %s\n' "$title"
+        fi
         while kill -0 "$pid" 2>/dev/null; do
             elapsed=$((SECONDS - start))
-            ch=${spin:frame % 10:1}
-            frame=$((frame + 1))
-            last=$(_ui_live_tail "$output" 1 "$((UI_COLUMNS - ${#title} - 18))")
-            printf '\r\033[K  %s%s%s %s %s[%02d:%02d]%s' \
-                "${UI_ACCENT:-$UI_BOLD}" "$ch" "$UI_RESET" "$title" \
-                "$UI_MUTED" "$((elapsed / 60))" "$((elapsed % 60))" "$UI_RESET"
-            if [[ -n $last ]]; then
-                max_line=$((UI_COLUMNS - ${#title} - 18))
-                if (( max_line >= 8 )); then
-                    printf ' %s· %s%s' "$UI_MUTED" "$last" "$UI_RESET"
-                fi
+            if [[ $cancelling == no ]] && ! ui_install_checkpoint; then
+                cancelling=yes
+                last_elapsed=-1
             fi
-            sleep 0.25 || break
+            if [[ $UI_CLEAR == yes ]] && (( elapsed != last_elapsed )); then
+                last_elapsed=$elapsed
+                if [[ $cancelling == no ]]; then
+                    last=$(_ui_live_tail "$output" 1)
+                    printf -v line '  %s [%02d:%02d]%s' "$title" "$((elapsed / 60))" "$((elapsed % 60))" "${last:+ · $last}"
+                else
+                    line='  Завершаю этап перед возвратом в меню…'
+                fi
+                # A single physical line also works at the bottom of the SSH terminal.
+                printf '\r\033[2K\033[?7l%s%s%s\033[?7h' "$UI_MUTED" "$(ui_fit "$line" "$width")" "$UI_RESET"
+            fi
+            if [[ ${UI_INSTALL_BACKGROUND:-no} == yes ]]; then sleep .25; else ui_install_tick; fi
         done
         wait "$pid" || status=$?
         pid=''
         elapsed=$((SECONDS - start))
         if (( status != 0 )); then mark='×'; mark_color=${UI_DANGER:-$UI_BOLD}; fi
-        if (( elapsed >= 2 )); then
-            printf '\r\033[K  %s%s%s %s %s(%d с)%s\n' "$mark_color" "$mark" "$UI_RESET" "$title" "$UI_MUTED" "$elapsed" "$UI_RESET"
-        else
-            printf '\r\033[K  %s%s%s %s\n' "$mark_color" "$mark" "$UI_RESET" "$title"
+        last=''
+        if [[ $limit == 4 && $status == 0 ]]; then
+            last=$(_ui_live_tail "$output" 1)
         fi
-        if (( status != 0 )); then tail -n 16 -- "$output" >&2; fi
-        return "$status"
+        printf -v line '  %s %s (%d с)%s' "$mark" "$title" "$elapsed" "${last:+ · $last}"
+        if [[ $UI_CLEAR == yes ]]; then
+            printf '\r\033[2K\033[?7l%s%s%s\033[?7h\n' "$mark_color" "$(ui_fit "$line" "$width")" "$UI_RESET"
+        else
+            printf '%s\n' "$(ui_fit "$line" "$width")"
+        fi
+        if (( status != 0 )); then
+            if [[ $limit == 4 ]]; then
+                while IFS= read -r line; do
+                    printf '%s\n' "$(ui_fit "$line" "$width")" >&2
+                done < <(_ui_live_tail "$output" "$limit")
+            else
+                tail -n "$limit" -- "$output" >&2
+            fi
+            return "$status"
+        fi
+        ui_install_checkpoint
     )
 }
 
 ui_install_progress() {
-    local completed=$1 failed=${2:-no} total=${#UI_INSTALL_PHASES[@]} current index mark color
+    local completed=$1 total=${#UI_INSTALL_PHASES[@]} current index mark color first last
     if [[ $UI_CLEAR != yes ]]; then return 0; fi
     current=$((completed < total ? completed + 1 : total))
     ui_screen "$UI_INSTALL_TITLE"
     ui_progress_bar "$completed" "$current" "$total"
-    for index in "${!UI_INSTALL_PHASES[@]}"; do
+    first=$((completed > 0 ? completed - 1 : 0))
+    last=$((current < total && completed == 0 ? 1 : current - 1))
+    for ((index=first; index<=last; index++)); do
         mark='○'
         color=$UI_MUTED
         if (( index < completed )); then
@@ -335,53 +381,22 @@ ui_install_progress() {
         elif (( index == completed )); then
             mark='›'
             color=${UI_ACCENT:-$UI_BOLD}
-            if [[ $failed == yes ]]; then mark='×'; color=${UI_WARN:-$UI_BOLD}; fi
         fi
-        printf '  %s%s%s  %s\n' "$color" "$mark" "$UI_RESET" "${UI_INSTALL_PHASES[index]}"
+        printf '  %s%s%s  %s\n' "$color" "$mark" "$UI_RESET" "$(ui_fit "${UI_INSTALL_PHASES[index]}" "$((UI_COLUMNS - 6))")"
     done
+    ui_install_exit_hint
 }
 
 ui_install_phase() {
-    if [[ $UI_CLEAR != yes ]]; then
-        ui_run "[$((UI_PROGRESS_DONE + 1))/${#UI_INSTALL_PHASES[@]}] ${UI_INSTALL_PHASES[UI_PROGRESS_DONE]}" "$@" || return
-    else
+    local title=${UI_INSTALL_PHASES[UI_PROGRESS_DONE]}
+    local UI_INSTALL_PROGRESS=yes
+    ui_install_checkpoint || return
+    if [[ $UI_CLEAR == yes ]]; then
         ui_install_progress "$UI_PROGRESS_DONE"
-        (
-            local output pid='' status=0 start=$SECONDS elapsed spin='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏' frame=0 ch line rule
-            local tail_lines=4 box_width=$((UI_COLUMNS - 8))
-            output=$(mktemp) || return
-            trap 'if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || :; fi; rm -f -- "$output"' EXIT
-            "$@" </dev/null > "$output" 2>&1 &
-            pid=$!
-            if [[ $UI_COMPACT != yes ]] && kill -0 "$pid" 2>/dev/null; then
-                printf '\n\033[s'
-                while kill -0 "$pid" 2>/dev/null; do
-                    elapsed=$((SECONDS - start))
-                    ch=${spin:frame % 10:1}
-                    frame=$((frame + 1))
-                    rule=$((UI_RULE_WIDTH > 22 ? UI_RULE_WIDTH - 22 : 8))
-                    printf -v line '%*s' "$rule" ''
-                    printf '\033[u\033[J  %s%s%s %sПроцесс · [%02d:%02d]%s %s%s%s\n' \
-                        "${UI_ACCENT:-$UI_BOLD}" "$ch" "$UI_RESET" \
-                        "$UI_MUTED" "$((elapsed / 60))" "$((elapsed % 60))" "$UI_RESET" \
-                        "$UI_MUTED" "${line// /─}" "$UI_RESET"
-                    while IFS= read -r line; do
-                        printf '  %s│%s %s\n' "$UI_MUTED" "$UI_RESET" "$line"
-                    done < <(_ui_live_tail "$output" "$tail_lines" "$box_width")
-                    sleep 0.25 || break
-                done
-                printf '\033[u\033[J'
-            fi
-            wait "$pid" || status=$?
-            pid=''
-            if (( status != 0 )); then
-                ui_install_progress "$UI_PROGRESS_DONE" yes
-                printf '\n'
-                tail -n 16 -- "$output" >&2
-            fi
-            return "$status"
-        ) || return
+    else
+        title="[$((UI_PROGRESS_DONE + 1))/${#UI_INSTALL_PHASES[@]}] $title"
     fi
+    ui_run "$title" "$@" || return
     UI_PROGRESS_DONE=$((UI_PROGRESS_DONE + 1))
 }
 
@@ -560,9 +575,19 @@ ui_restart_menu() {
     exec "$RELEASE_COMMAND"
 }
 
+_ui_dispatch_install() (
+    local UI_INSTALL_CANCEL_FILE result=0
+    UI_INSTALL_CANCEL_FILE=$(mktemp) || return
+    trap 'rm -f -- "$UI_INSTALL_CANCEL_FILE"' EXIT
+    ui_install_exit_hint
+    dispatch "$@" || result=$?
+    ui_install_checkpoint || return
+    return "$result"
+)
+
 show_menu() {
     local page=main parent title heading choice row section index label action notice=${1-} id snapshots installed_version
-    local notice_color=${UI_OK:-$UI_BOLD}
+    local notice_color=${UI_OK:-$UI_BOLD} result pause_mode
     local -a command=()
     while true; do
         case "$page" in
@@ -652,7 +677,22 @@ show_menu() {
             if [[ $id == 0 ]]; then continue; fi
             command+=("$id")
         fi
-        if dispatch "${command[@]}"; then
+        result=0
+        pause_mode=
+        case "$page:$action" in
+            main:install|components:*)
+                pause_mode=main
+                _ui_dispatch_install "${command[@]}" || result=$?
+                if (( result == 130 )); then
+                    page=main
+                    notice='Установка прервана.'
+                    notice_color=${UI_MUTED:-$UI_BOLD}
+                    continue
+                fi
+                ;;
+            *) dispatch "${command[@]}" || result=$? ;;
+        esac
+        if (( result == 0 )); then
             if [[ $action == 'update tool' || $action == 'rollback tool' ]]; then
                 ui_restart_menu
                 return
@@ -661,10 +701,16 @@ show_menu() {
             warn 'Команда завершилась с ошибкой.'
         fi
         if [[ -n ${SSH_MENU_TICKET:-} ]] && network_ssh_ticket_matches "$(pending_id)" "$SSH_MENU_TICKET"; then
-            ui_pause 'проверить SSH' || return 0
+            result=0
+            ui_pause 'проверить SSH' "$pause_mode" || result=$?
+            if (( result == 130 )); then page=main; continue; fi
+            if (( result != 0 )); then return 0; fi
             return 42
         fi
-        ui_pause 'вернуться в меню' || return 0
+        result=0
+        ui_pause 'вернуться в меню' "$pause_mode" || result=$?
+        if (( result == 130 )); then page=main; continue; fi
+        if (( result != 0 )); then return 0; fi
         if [[ $action == 'update all' && -x ${RELEASE_COMMAND:-} ]]; then
             installed_version=$("$RELEASE_COMMAND" --version) || return
             if [[ $installed_version != "$UI_VERSION" ]]; then ui_restart_menu; return; fi

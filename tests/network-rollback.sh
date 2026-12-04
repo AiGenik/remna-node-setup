@@ -129,4 +129,25 @@ run_change network mutate || result=$?
 run_change network --verified-network true
 [[ ! -e $PENDING_FILE ]]
 
+(
+    UI_INSTALL_CANCEL_FILE=$fixture/cancel
+    ui_install_tick() {
+        if [[ -e $fixture/phase-started ]]; then ui_install_input q || :; fi
+        sleep .1
+    }
+    # shellcheck disable=SC2317 # Called by run_change in the network worker.
+    apply_installation() {
+        printf '%s\n' "$BASHPID" > "$fixture/worker"
+        touch "$fixture/phase-started"
+        sleep .4
+        [[ -s $UI_INSTALL_CANCEL_FILE ]] || return 1
+        touch "$fixture/phase-completed"
+    }
+    rm -f -- "$fixture/restored"
+    NETWORK_APPLY_LIMIT=5
+    result=0
+    run_change network apply_installation || result=$?
+    [[ $result == 130 && -e $fixture/phase-completed && -e $fixture/restored && ! -e $PENDING_FILE ]]
+)
+
 printf '%s\n' 'Проверены таймер процесса, последовательность отката, состояние UFW и свежий транспорт SSH.'

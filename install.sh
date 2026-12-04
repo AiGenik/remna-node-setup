@@ -46,6 +46,7 @@ release_wait_for_apt() {
     holder=$(_release_apt_holder)
     printf 'Системное обновление APT (%s) ещё выполняется — ожидаем освобождения (до 10 мин).\n' "$holder" >&2
     while release_apt_is_busy; do
+        if declare -F ui_install_checkpoint >/dev/null; then ui_install_checkpoint || return; fi
         elapsed=$((SECONDS - start))
         if (( SECONDS >= deadline )); then
             release_error 'APT всё ещё занят системным обновлением. Подождите 1–2 минуты и повторите.'

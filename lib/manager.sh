@@ -54,6 +54,7 @@ ask_secret() {
             IFS= read -r answer || return
             printf '\n' >&2
         fi
+        ui_install_input "$answer" || return
         answer=$(compose_value "$answer" SECRET_KEY) || return
         if [[ $answer != *[[:space:]]* && ( -n $answer || -s $NODE_SECRET ) ]]; then
             # shellcheck disable=SC2034 # Used by save_secret in common.sh.
@@ -154,7 +155,7 @@ apply_selected_installation() (
         ui_install_phase traffic_guard_prepare "$traffic_stage" || return
     fi
     if [[ $install_selfsteal == yes ]]; then
-        release_wait_for_apt || return
+        ui_run 'Готовность APT для self-steal' release_wait_for_apt || return
     fi
     run_change "$scope" apply_installation "$image" "$traffic_stage"
 )
@@ -190,6 +191,10 @@ wizard_selfsteal_preflight() {
     done
 }
 
+prepare_install_host() {
+    release_wait_for_apt && ui_install_checkpoint && apt_install_missing ca-certificates curl python3 iproute2
+}
+
 install_wizard() {
     local mode=${1:-full} scope=config consent detected_port result=0
     local steps=3 node_steps=2 components=''
@@ -209,6 +214,7 @@ install_wizard() {
         install_security=yes
         if [[ $UI_INTERACTIVE == yes ]]; then
             ui_section 'Состав установки'
+            ui_install_exit_hint
             install_node=$(yes_no '  Установить или настроить ноду Remnawave (требуется Docker)?' y) || return
             install_security=$(yes_no '  Настроить входящие порты UFW и защиту SSH через Fail2Ban?' y) || return
         fi
@@ -217,8 +223,7 @@ install_wizard() {
         scope+=' node'
         selected_components+=('Docker и Remnawave Node')
         UI_INSTALL_PHASES+=('Docker и образ ноды')
-        release_wait_for_apt || return
-        ui_run 'Подготовка VPS' apt_install_missing ca-certificates curl python3 iproute2 || return
+        ui_run 'Подготовка VPS' prepare_install_host || return
     else
         node_steps=0
         steps=3
@@ -296,8 +301,7 @@ install_wizard() {
             return 0
         fi
         if [[ $install_node == no && $install_security$install_selfsteal$install_guard$gemini == *yes* ]]; then
-            release_wait_for_apt || return
-            ui_run 'Подготовка VPS' apt_install_missing ca-certificates curl python3 iproute2 || return
+            ui_run 'Подготовка VPS' prepare_install_host || return
         fi
         ui_step "$((node_steps + 2))" 'Порты и защита' "$steps"
         if [[ $install_security == yes ]]; then
@@ -390,6 +394,7 @@ install_wizard() {
     if [[ $mode == full && $install_node == yes ]]; then
         ui_step 5 'Проверка соединения' "$steps"
         if ! port_preflight install "$NODE_PORT" "$VPN_PORTS" "$PANEL_IPS" "$NODE_DOMAIN"; then
+            ui_install_checkpoint || return
             if [[ $UI_INTERACTIVE != yes ]]; then return 1; fi
             consent=$(yes_no '  Продолжить установку?' n) || return
             if [[ $consent != yes ]]; then info 'Установка отменена.'; return 0; fi
@@ -440,6 +445,7 @@ install_wizard() {
     if [[ $gemini == yes ]]; then
         if [[ $install_node == no ]]; then ui_install_phase node_prepare_docker || return; fi
         if ! ui_install_phase psiphon_apply_settings "$PSIPHON_REGION" "$PSIPHON_PORT"; then
+            ui_install_checkpoint || return
             warn 'Не удалось настроить Psiphon. Повторите настройку Gemini в [2] → [8].'
             if [[ $UI_CLEAR == yes ]] && has_scope "$scope" network; then ui_network_confirmation; fi
             return 1
@@ -447,7 +453,10 @@ install_wizard() {
         ui_install_progress "$UI_PROGRESS_DONE"
     fi
     if [[ $auto_updates == yes ]] && declare -F auto_update_configure >/dev/null; then
-        ui_install_phase auto_update_configure enable || warn 'Не удалось включить автообновления; повторите в [5] → [9].'
+        if ! ui_install_phase auto_update_configure enable; then
+            ui_install_checkpoint || return
+            warn 'Не удалось включить автообновления; повторите в [5] → [9].'
+        fi
         ui_install_progress "$UI_PROGRESS_DONE"
     fi
     printf '\n'

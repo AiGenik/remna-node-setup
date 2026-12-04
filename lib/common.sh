@@ -248,14 +248,27 @@ valid_domain() {
     [[ $1 =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ ]]
 }
 
+ui_install_checkpoint() {
+    if [[ -n ${UI_INSTALL_CANCEL_FILE:-} && -s $UI_INSTALL_CANCEL_FILE ]]; then return 130; fi
+}
+
+ui_install_input() {
+    if [[ -n ${UI_INSTALL_CANCEL_FILE:-} && $1 == [qQ] ]]; then
+        printf 'cancel\n' > "$UI_INSTALL_CANCEL_FILE" || return
+        return 130
+    fi
+}
+
 prompt() {
     local message=$1 default=${2-} answer
+    ui_install_checkpoint || return
     if [[ -n $default ]]; then
         printf '%s%s [%s]%s ' "${UI_BOLD:-}" "$message" "$default" "${UI_RESET:-}" >&2
     else
         printf '%s%s%s ' "${UI_BOLD:-}" "$message" "${UI_RESET:-}" >&2
     fi
     IFS= read -r answer || return
+    ui_install_input "$answer" || return
     printf '%s\n' "${answer:-$default}"
 }
 
