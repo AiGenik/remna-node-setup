@@ -5,6 +5,7 @@ from pathlib import Path
 import pty
 import re
 import select
+import signal
 import struct
 import subprocess
 import termios
@@ -13,6 +14,8 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 CLEAR = b"\x1b[H\x1b[2J"
+MENU_ENTER = b"\x1b[?1049h"
+MENU_LEAVE = b"\x1b[?1049l"
 KEY_MARKER = "SYNTHETIC-UI-KEY"
 TEST_KEY = KEY_MARKER + "A" * 7184
 ENV = {**os.environ, "TERM": "xterm-256color", "TEST_KEY": TEST_KEY}
@@ -151,13 +154,17 @@ rmdir -- "${0%/*}"
 MENU
 chmod +x "$RELEASE_COMMAND"
 ui_init
+if [[ $1 == show_menu ]]; then
+    ui_enter_menu_screen
+    trap 'ui_leave_menu_screen; rm -rf -- "$CONFIG_DIR"' EXIT
+fi
 "$1"
 '''
 
 
 class Terminal:
     def __init__(self, mode="full", fail_image=False, rows=24, columns=80, pending=False, no_color=False,
-                 panel_host="", slow_image=False):
+                 panel_host="", slow_image=False, term="xterm-256color"):
         self.mode = mode
         self.fail_image = fail_image
         self.rows = rows
@@ -166,12 +173,13 @@ class Terminal:
         self.no_color = no_color
         self.panel_host = panel_host
         self.slow_image = slow_image
+        self.term = term
 
     def __enter__(self):
         self.fd, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", self.rows, self.columns, 0, 0))
         self.output = b""
-        env = {**ENV, "EXPECTED_WEBSERVER": "nginx", "EXPECTED_MODE": self.mode,
+        env = {**ENV, "TERM": self.term, "EXPECTED_WEBSERVER": "nginx", "EXPECTED_MODE": self.mode,
                "EXPECTED_DOMAIN": "node.example.com" if self.mode == "full" else "",
                "FAIL_IMAGE": "yes" if self.fail_image else "no",
                "TEST_PENDING": "yes" if self.pending else "no", "TEST_PANEL_HOST": self.panel_host,
@@ -228,7 +236,9 @@ def without_ansi(screen):
 
 
 with Terminal() as terminal:
-    screen = without_ansi(terminal.expect("Номер пункта →"))
+    opening = terminal.expect("Номер пункта →")
+    assert opening.count(MENU_ENTER) == 1 and MENU_LEAVE not in opening
+    screen = without_ansi(opening)
     assert "REMNA NODE SETUP" in screen and "◉" in screen
     assert "УСТАНОВКА И НАСТРОЙКА" in screen and "ПРОВЕРКА И СЕТЬ" in screen
     assert "[ 1] Всё под ключ" in screen and "[ 2] Установка и настройка по частям" in screen
@@ -236,6 +246,7 @@ with Terminal() as terminal:
     terminal.enter("3")
     screen = terminal.expect("Номер пункта →")
     assert CLEAR in screen and "Проверка и аудит работы ноды".encode() in screen.split(CLEAR)[-1]
+    assert MENU_ENTER not in screen and MENU_LEAVE not in screen and b"\x1b[3J" not in screen
     assert "ОБСЛУЖИВАНИЕ".encode() not in screen.split(CLEAR)[-1]
     terminal.enter("1")
     assert "TEST-NODE-STATUS".encode() in terminal.expect("Enter — вернуться в меню")
@@ -445,8 +456,11 @@ with Terminal("node-only") as terminal:
     assert without_ansi(screen.split(CLEAR)[-1]).count("✓") == 1
     assert b"UFW" not in screen and b"Fail2Ban" not in screen and KEY_MARKER.encode() not in screen
     terminal.enter()
-    terminal.expect("Номер пункта →")
+    screen = terminal.expect("Номер пункта →")
+    assert CLEAR in screen and MENU_ENTER not in screen and MENU_LEAVE not in screen
+    assert b"TEST-APPLIED" not in screen.split(CLEAR)[-1]
     terminal.enter("q")
+    terminal.expect(MENU_LEAVE.decode())
     assert terminal.process.wait(timeout=5) == 0
 
 with Terminal("node-only", fail_image=True) as terminal:
@@ -600,7 +614,18 @@ with Terminal() as terminal:
     terminal.enter()
     terminal.expect("Номер пункта →")
     terminal.enter("7")
-    terminal.expect("TEST-REOPENED")
+    assert MENU_LEAVE in terminal.expect("TEST-REOPENED")
+    assert terminal.process.wait(timeout=5) == 0
+
+with Terminal() as terminal:
+    assert MENU_ENTER in terminal.expect("Номер пункта →")
+    terminal.process.send_signal(signal.SIGTERM)
+    terminal.expect(MENU_LEAVE.decode())
+    assert terminal.process.wait(timeout=5) == 143
+
+with Terminal(term="dumb") as terminal:
+    assert MENU_ENTER not in terminal.expect("Номер пункта →")
+    terminal.enter("q")
     assert terminal.process.wait(timeout=5) == 0
 
 print("Проверены мастер и отдельная проверка портов, Gemini, прогресс и перезапуск меню.")

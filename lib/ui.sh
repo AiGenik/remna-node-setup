@@ -553,7 +553,30 @@ MENU_ACTIONS=(
     'updates|9|Ночные автообновления (04:00)|auto-updates'
 )
 
+ui_enter_menu_screen() {
+    local enter_screen leave_screen
+    UI_MENU_SCREEN_EXIT=
+    if [[ $UI_CLEAR == yes ]] &&
+        enter_screen=$(tput smcup 2>/dev/null) && leave_screen=$(tput rmcup 2>/dev/null) &&
+        [[ -n $enter_screen && -n $leave_screen ]]; then
+        UI_MENU_SCREEN_EXIT=$leave_screen
+        trap ui_leave_menu_screen EXIT
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        trap 'exit 129' HUP
+        printf '%s' "$enter_screen"
+    fi
+}
+
+ui_leave_menu_screen() {
+    if [[ -n ${UI_MENU_SCREEN_EXIT:-} ]]; then
+        printf '%s' "$UI_MENU_SCREEN_EXIT" || :
+        UI_MENU_SCREEN_EXIT=
+    fi
+}
+
 ui_restart_menu() {
+    ui_leave_menu_screen
     export REMNA_NO_INTRO=1
     if [[ -n ${SSH_PANEL_PROBE_HOST:-} ]]; then
         if [[ -n ${SSH_PANEL_SOURCE_HOST:-} ]] && "$RELEASE_COMMAND" --supports-panel-source-host >/dev/null 2>&1; then
@@ -638,7 +661,8 @@ show_menu() {
             printf '\n  %s%s%s\n' "$notice_color" "$(ui_fit "$notice" "$((UI_COLUMNS - 3))")" "$UI_RESET"
             notice=
         fi
-        choice=$(prompt '  Номер пункта →') || return 0
+        printf '%s  Номер пункта →%s ' "$UI_BOLD" "$UI_RESET" >&2
+        IFS= read -r choice || return 0
         choice=${choice#"${choice%%[![:space:]]*}"}
         choice=${choice%"${choice##*[![:space:]]}"}
         if [[ $choice == [qQ] ]]; then return 0; fi

@@ -188,6 +188,7 @@ case "${1-}" in
         elif [[ $REMNA_INTRO_MODE != off ]]; then
             ui_splash_intro "$REMNA_INTRO_MODE" || exit $?
         fi
+        ui_enter_menu_screen
         show_menu "$notice"
         exit
         ;;
@@ -223,6 +224,7 @@ if (( $# == 0 )); then
     if [[ $REMNA_INTRO_MODE != off ]]; then
         ui_splash_intro "$REMNA_INTRO_MODE" || exit $?
     fi
+    ui_enter_menu_screen
     show_menu
     exit
 fi
