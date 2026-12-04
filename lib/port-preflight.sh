@@ -12,6 +12,21 @@ check_probe_destination() {
     fi
 }
 
+panel_probe_source_ips() {
+    local host=$1 address addresses=
+    if addresses=$(normalize_ips "$host" 2>/dev/null) && [[ -n $addresses ]]; then
+        printf '%s\n' "$addresses"
+        return
+    fi
+    valid_domain "$host" || return 1
+    while read -r address; do
+        if address=$(normalize_ips "$address" 2>/dev/null) && [[ -n $address && " $addresses " != *" $address "* ]]; then
+            addresses+=${addresses:+ }$address
+        fi
+    done < <(timeout 3 getent ahosts "$host" | awk '$2 == "STREAM" { print $1 }')
+    [[ -n $addresses ]] && printf '%s\n' "$addresses"
+}
+
 port_preflight() {
     local mode=$1 node_port=$2 vpn_ports=$3 source_ips=$4 destination=$5
     local entry port protocol options listeners label result=0 active xray_ports running_node=no
@@ -90,7 +105,22 @@ port_preflight() {
         fi
         if [[ $running_node == yes ]]; then tls=$node_port; fi
         if (( ${#probe_ports[@]} > 0 || ${#probe_udp[@]} > 0 || ${#busy_ports[@]} > 0 )); then
-            if [[ -z $source_ips ]]; then source_ips=$(ask_panel_ips '') || return; fi
+            if [[ $mode == standalone ]]; then
+                if [[ -z $source_ips ]]; then
+                    source_ips=$(panel_probe_source_ips "${SSH_PANEL_SOURCE_HOST:-}") || source_ips=
+                    if [[ -n $source_ips ]]; then
+                        info "  Предложен адрес выбранной SSH-панели · $SSH_PANEL_SOURCE_HOST"
+                    fi
+                fi
+                if [[ -n $source_ips ]]; then
+                    info '  Enter — использовать предложенный IP. Если панель выходит через другой IP, введите его.'
+                    source_ips=$(wizard_input 'Исходящий IP панели' "$source_ips" check_panel_ips) || return
+                else
+                    source_ips=$(ask_panel_ips '') || return
+                fi
+            elif [[ -z $source_ips ]]; then
+                source_ips=$(ask_panel_ips '') || return
+            fi
             source_ips=$(check_panel_ips "$source_ips") || return
         fi
         if (( ${#probe_udp[@]} > 0 )); then

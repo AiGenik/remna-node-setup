@@ -47,6 +47,7 @@ source "$PROJECT_DIR/lib/port-preflight.sh"
 # Only the SSH launcher and its controlled release handoff assign this ticket.
 SSH_MENU_TICKET=
 SSH_PANEL_PROBE_HOST=
+SSH_PANEL_SOURCE_HOST=
 REMNA_INTRO_MODE=default
 remna_no_intro_flag=no
 remna_args=()
@@ -150,7 +151,7 @@ case "${1-}" in
     --help|-h|help) usage; exit ;;
     --version) version_get version; exit ;;
     --self-test) self_test; exit ;;
-    --supports-ssh-menu|--supports-panel-probe) exit 0 ;;
+    --supports-ssh-menu|--supports-panel-probe|--supports-panel-source-host) exit 0 ;;
 esac
 
 if [[ $REMNA_INTRO_MODE == demo && $# == 0 ]]; then
@@ -173,11 +174,12 @@ fi
 ui_init
 case "${1-}" in
     __ssh-menu)
-        [[ $# -ge 2 && $# -le 4 && $UI_INTERACTIVE == yes ]] && valid_ssh_ticket "$2" || exit 2
+        [[ $# -ge 2 && $# -le 5 && $UI_INTERACTIVE == yes ]] && valid_ssh_ticket "$2" || exit 2
         ssh_transport_start >/dev/null || { fail 'Откройте меню через remna-ssh с другого компьютера.'; exit 1; }
         SSH_MENU_TICKET=$2
         notice=
-        if [[ $# == 4 ]]; then SSH_PANEL_PROBE_HOST=$(check_probe_destination "$4") || exit 2; fi
+        if [[ $# -ge 4 ]]; then SSH_PANEL_PROBE_HOST=$(check_probe_destination "$4") || exit 2; fi
+        if [[ $# == 5 ]]; then SSH_PANEL_SOURCE_HOST=$(check_probe_destination "$5" 2>/dev/null) || SSH_PANEL_SOURCE_HOST=; fi
         previous=${3-}
         if [[ -n $previous && $previous != - ]]; then
             dispatch __ssh-confirm "$previous"

@@ -540,6 +540,9 @@ MENU_ACTIONS=(
 ui_restart_menu() {
     export REMNA_NO_INTRO=1
     if [[ -n ${SSH_PANEL_PROBE_HOST:-} ]]; then
+        if [[ -n ${SSH_PANEL_SOURCE_HOST:-} ]] && "$RELEASE_COMMAND" --supports-panel-source-host >/dev/null 2>&1; then
+            exec "$RELEASE_COMMAND" __ssh-menu "$SSH_MENU_TICKET" - "$SSH_PANEL_PROBE_HOST" "$SSH_PANEL_SOURCE_HOST"
+        fi
         if "$RELEASE_COMMAND" --supports-panel-probe >/dev/null 2>&1; then
             exec "$RELEASE_COMMAND" __ssh-menu "$SSH_MENU_TICKET" - "$SSH_PANEL_PROBE_HOST"
         fi

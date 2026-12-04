@@ -13,11 +13,12 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 
 args = sys.argv[1:]
 if args[0] == "-G":
-    print("hostname 127.0.0.1")
+    print("hostname " + ("192.0.2.25" if args[-1] == "panel-alias" else "127.0.0.1"))
 elif args[-2] == "panel-alias":
     assert "BatchMode=yes" in args and "ControlPath=none" in args and "ForwardAgent=no" in args
     command = shlex.split(args[-1])
@@ -27,7 +28,15 @@ elif args[-2] == "panel-alias":
     os.execvp(command[0], command)
 else:
     assert args[-2] == "node-alias" and args[0] == "-tt"
-    ticket = re.search(r"__ssh-menu ([a-f0-9]{32}) - 127.0.0.1", args[-1]).group(1)
+    command = args[-1].replace("/usr/local/bin/remna-node-setup", shlex.quote(os.environ["REMNA_TEST_TOOL"]))
+    command = command.replace("exec sudo ", "exec ")
+    for supports_hint in ("yes", "no"):
+        result = subprocess.check_output(["sh", "-c", command], text=True,
+                                         env={**os.environ, "REMNA_TEST_SUPPORTS_HINT": supports_hint})
+        menu, ticket, previous, host, *hint = result.splitlines()
+        assert menu == "__ssh-menu" and re.fullmatch(r"[a-f0-9]{32}", ticket)
+        assert previous == "-" and host == "127.0.0.1"
+        assert hint == (["192.0.2.25"] if supports_hint == "yes" else [])
     print("Меню ноды", flush=True)
     forged = json.dumps({"ticket":"0" * 32, "token":"1" * 32, "ports":[22], "tls":None})
     os.write(1, b"\\x1e")
@@ -48,9 +57,18 @@ with tempfile.TemporaryDirectory() as directory:
     ssh = fixture / "ssh"
     ssh.write_text(SSH, encoding="utf-8")
     ssh.chmod(0o755)
+    tool = fixture / "remna-node-setup"
+    tool.write_text(
+        '#!/bin/sh\n'
+        'if [ "$1" = --supports-panel-source-host ]; then [ "$REMNA_TEST_SUPPORTS_HINT" = yes ]; exit; fi\n'
+        'printf "%s\\n" "$@"\n',
+        encoding="utf-8",
+    )
+    tool.chmod(0o755)
     trace = fixture / "trace"
     env = {**os.environ, "PATH": f"{fixture}:{os.environ['PATH']}",
-           "REMNA_PROBE": str(ROOT / "lib/port-probe.py"), "REMNA_PANEL_TRACE": str(trace)}
+           "REMNA_PROBE": str(ROOT / "lib/port-probe.py"), "REMNA_PANEL_TRACE": str(trace),
+           "REMNA_TEST_TOOL": str(tool)}
 
     def test(tls_port):
         return subprocess.run(["bash", str(ROOT / "remna-ssh"), "--panel", "panel-alias", "node-alias"],

@@ -27,6 +27,24 @@ source lib/standalone.sh
 source lib/psiphon.sh
 source lib/port-preflight.sh
 PROJECT_DIR=$PWD
+if [[ -n ${TEST_PANEL_HOST:-} ]]; then
+    SSH_PANEL_SOURCE_HOST=$TEST_PANEL_HOST
+    SSH_PANEL_PROBE_HOST=node.example.com
+    SSH_MENU_TICKET=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    getent() {
+        [[ $* == 'ahosts panel.example.com' ]] || return 1
+        printf '%s\n' '192.0.2.25 STREAM panel.example.com' '192.0.2.25 DGRAM'
+    }
+    timeout() { shift; "$@"; }
+    python3() {
+        if [[ $1 == "$PROJECT_DIR/lib/port-probe.py" ]]; then
+            shift
+            printf 'TEST-PROBE %s\n' "$*"
+        else
+            command python3 "$@"
+        fi
+    }
+fi
 CONFIG_DIR=$(mktemp -d)
 STATE_DIR=$CONFIG_DIR
 trap 'rm -rf -- "$CONFIG_DIR"' EXIT
@@ -111,13 +129,15 @@ ui_init
 
 
 class Terminal:
-    def __init__(self, mode="full", fail_image=False, rows=24, columns=80, pending=False, no_color=False):
+    def __init__(self, mode="full", fail_image=False, rows=24, columns=80, pending=False, no_color=False,
+                 panel_host=""):
         self.mode = mode
         self.fail_image = fail_image
         self.rows = rows
         self.columns = columns
         self.pending = pending
         self.no_color = no_color
+        self.panel_host = panel_host
 
     def __enter__(self):
         self.fd, slave = pty.openpty()
@@ -126,7 +146,7 @@ class Terminal:
         env = {**ENV, "EXPECTED_WEBSERVER": "nginx", "EXPECTED_MODE": self.mode,
                "EXPECTED_DOMAIN": "node.example.com" if self.mode == "full" else "",
                "FAIL_IMAGE": "yes" if self.fail_image else "no",
-               "TEST_PENDING": "yes" if self.pending else "no"}
+               "TEST_PENDING": "yes" if self.pending else "no", "TEST_PANEL_HOST": self.panel_host}
         if self.no_color:
             env["NO_COLOR"] = "1"
         self.process = subprocess.Popen(
@@ -405,6 +425,33 @@ with Terminal() as terminal:
     terminal.expect("Номер пункта →")
     terminal.enter("q")
     assert terminal.process.wait(timeout=5) == 0
+
+for host, entered, expected in (
+    ("192.0.2.25", "", "192.0.2.25"),
+    ("panel.example.com", "198.51.100.40", "198.51.100.40"),
+    ("missing.example.com", "198.51.100.40", "198.51.100.40"),
+):
+    with Terminal(panel_host=host) as terminal:
+        terminal.expect("Номер пункта →")
+        terminal.enter("4")
+        terminal.expect("Node Port из карточки ноды → [2222]")
+        terminal.enter()
+        terminal.expect("Порты VPN (TCP/UDP) → [443/tcp 9443/tcp]")
+        terminal.enter()
+        terminal.expect("Запустить проверку с панели? [Y/n]")
+        terminal.enter()
+        if host == "missing.example.com":
+            terminal.expect("IP панели →")
+        else:
+            terminal.expect("Исходящий IP панели → [192.0.2.25]")
+        terminal.enter(entered)
+        terminal.expect(f"node.example.com {expected} 2222 443 9443")
+        terminal.expect(f"TEST-PROBE --outbound {expected}")
+        terminal.expect("Enter — вернуться в меню")
+        terminal.enter()
+        terminal.expect("Номер пункта →")
+        terminal.enter("q")
+        assert terminal.process.wait(timeout=5) == 0
 
 with Terminal() as terminal:
     terminal.expect("Номер пункта →")

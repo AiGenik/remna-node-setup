@@ -186,6 +186,18 @@ function Invoke-SshQuery([string]$SshExe, [string]$Destination) {
     return ,($res.Stdout -split "\r?\n")
 }
 
+function Get-SshHostName([string]$SshExe, [string]$Destination) {
+    foreach ($line in (Invoke-SshQuery $SshExe $Destination)) {
+        if ($line -notmatch '^\s*hostname\s+(\S+)\s*$') { continue }
+        $hostName = $Matches[1].ToLowerInvariant()
+        if ($hostName -match '^\[(.+)\]$') { $hostName = $Matches[1] }
+        $hostName = $hostName.TrimEnd('.')
+        if ($hostName -match '^[a-z0-9:][a-z0-9.:-]*$') { return $hostName }
+        break
+    }
+    return ''
+}
+
 function Get-SshConfigAliases([string]$HomeDir) {
     $cfg = Join-Path (Join-Path $HomeDir '.ssh') 'config'
     $list = New-Object 'System.Collections.Generic.List[string]'
@@ -886,19 +898,14 @@ function Invoke-RemnaSshMain {
         }
 
         $probeHost = ''
+        $panelHost = ''
         if (-not [string]::IsNullOrEmpty($panel)) {
-            foreach ($line in (Invoke-SshQuery $sshExe $destination)) {
-                if ($line -match '^\s*hostname\s+(\S+)\s*$') {
-                    $probeHost = $Matches[1].ToLowerInvariant()
-                    break
-                }
-            }
-            if ($probeHost -match '^\[(.+)\]$') { $probeHost = $Matches[1] }
-            $probeHost = $probeHost.TrimEnd('.')
-            if ($probeHost -notmatch '^[a-z0-9:][a-z0-9.:-]*$') {
+            $probeHost = Get-SshHostName $sshExe $destination
+            if (-not $probeHost) {
                 [Console]::Error.WriteLine('Укажите IP или домен ноды в команде или SSH-конфиге.')
                 return 2
             }
+            $panelHost = Get-SshHostName $sshExe $panel
         }
 
         $previous = ''
@@ -917,10 +924,15 @@ function Invoke-RemnaSshMain {
 
             $tool = '/usr/local/bin/remna-node-setup'
             if ($bootstrap -eq 'yes') {
-                $command = "if [ ! -x $tool ]; then printf '%s\n' 'На VPS не найден Remna Node Setup — устанавливаю автоматически...'; inst=`$(curl -qfsSL --proto '=https' https://github.com/AiGenik/remna-node-setup/raw/HEAD/install.sh) || exit 1; if [ `"`$(id -u)`" -eq 0 ]; then bash -c `"`$inst`" -- </dev/null || exit 1; else printf '%s\n' `"`$inst`" | sudo bash -s -- || exit 1; fi; fi; if [ `"`$(id -u)`" -eq 0 ]; then exec $tool $menuArgs; else exec sudo $tool $menuArgs; fi"
+                $command = "if [ ! -x $tool ]; then printf '%s\n' 'На VPS не найден Remna Node Setup — устанавливаю автоматически...'; inst=`$(curl -qfsSL --proto '=https' https://github.com/AiGenik/remna-node-setup/raw/HEAD/install.sh) || exit 1; if [ `"`$(id -u)`" -eq 0 ]; then bash -c `"`$inst`" -- </dev/null || exit 1; else printf '%s\n' `"`$inst`" | sudo bash -s -- || exit 1; fi; fi"
             } else {
-                $command = "if [ ! -x $tool ]; then printf '%s\n' 'На VPS не найден Remna Node Setup. Сначала установите мастер по шагу 1 в README.' >&2; exit 127; fi; if [ `"`$(id -u)`" -eq 0 ]; then exec $tool $menuArgs; else exec sudo $tool $menuArgs; fi"
+                $command = "if [ ! -x $tool ]; then printf '%s\n' 'На VPS не найден Remna Node Setup. Сначала установите мастер по шагу 1 в README.' >&2; exit 127; fi"
             }
+            $command += "; set -- $menuArgs"
+            if ($panelHost) {
+                $command += "; if $tool --supports-panel-source-host >/dev/null 2>&1; then set -- `"`$@`" $panelHost; fi"
+            }
+            $command += "; if [ `"`$(id -u)`" -eq 0 ]; then exec $tool `"`$@`"; else exec sudo $tool `"`$@`"; fi"
 
             $fullSshArgs = New-Object 'System.Collections.Generic.List[string]'
             foreach ($o in $sshOptions) { [void]$fullSshArgs.Add($o) }

@@ -427,19 +427,27 @@ else
     exit 2
 fi
 
+ssh_host_name() {
+    local host
+    host=$(ssh -G "$1" | awk '$1 == "hostname" && !found {print tolower($2); found=1}') || return
+    if [[ $host == \[*\] ]]; then host=${host:1:${#host}-2}; fi
+    host=${host%.}
+    [[ $host =~ ^[a-z0-9:][a-z0-9.:-]*$ ]] || return 1
+    printf '%s\n' "$host"
+}
+
 probe_host=
+panel_host=
 if [[ -n $panel ]]; then
     if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' >/dev/null 2>&1; then
         printf '%s\n' 'Для --panel нужен Python 3.8 или новее.' >&2
         exit 1
     fi
-    probe_host=$(ssh -G "$destination" | awk '$1 == "hostname" {print tolower($2)}')
-    if [[ $probe_host == \[*\] ]]; then probe_host=${probe_host:1:${#probe_host}-2}; fi
-    probe_host=${probe_host%.}
-    if [[ ! $probe_host =~ ^[a-z0-9:][a-z0-9.:-]*$ ]]; then
+    if ! probe_host=$(ssh_host_name "$destination"); then
         printf '%s\n' 'Укажите IP или домен ноды в команде или SSH-конфиге.' >&2
         exit 2
     fi
+    panel_host=$(ssh_host_name "$panel" 2>/dev/null) || panel_host=
 fi
 
 previous=
@@ -458,15 +466,18 @@ while :; do
             else
                 printf '%s\n' \"\$inst\" | sudo bash -s -- || exit 1
             fi
-        fi
-        if [ \"\$(id -u)\" -eq 0 ]; then exec $tool $args; else exec sudo $tool $args; fi"
+        fi"
     else
         command="if [ ! -x $tool ]; then
             printf '%s\n' 'На VPS не найден Remna Node Setup. Сначала установите мастер по шагу 1 в README.' >&2
             exit 127
-        fi
-        if [ \"\$(id -u)\" -eq 0 ]; then exec $tool $args; else exec sudo $tool $args; fi"
+        fi"
     fi
+    command="$command; set -- $args"
+    if [[ -n $panel_host ]]; then
+        command="$command; if $tool --supports-panel-source-host >/dev/null 2>&1; then set -- \"\$@\" $panel_host; fi"
+    fi
+    command="$command; if [ \"\$(id -u)\" -eq 0 ]; then exec $tool \"\$@\"; else exec sudo $tool \"\$@\"; fi"
     result=0
     if [[ -n $panel ]]; then
         run_panel_menu "$panel" "$probe_host" "$ticket" ssh "${ssh_options[@]}" "$destination" "$command" || result=$?
