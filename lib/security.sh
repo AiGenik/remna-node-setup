@@ -274,7 +274,7 @@ PY
         return 1
     fi
 
-    # Ubuntu 24.04 enables IPv6 filtering by default. Absence of the file is
+    # UFW enables IPv6 filtering by default. Absence of the file is
     # expected during preflight before package installation.
     if [[ -f /etc/default/ufw ]] && ! grep -Eq '^IPV6=yes([[:space:]]|$)' /etc/default/ufw; then
         fail "В UFW отключена фильтрация IPv6. Проверьте IPV6=yes в /etc/default/ufw."
@@ -641,9 +641,9 @@ security_os_updates_status() {
            END { exit (disabled || !refresh || !upgrade) }
        ' <<< "$options" &&
        [[ $(active apt-daily.timer) == yes && $(active apt-daily-upgrade.timer) == yes ]]; then
-        info 'Автоматические обновления Ubuntu настроены.'
+        info 'Автоматические обновления системы настроены.'
     else
-        warn 'Автоматические обновления Ubuntu не подтверждены. Проверьте unattended-upgrades.'
+        warn 'Автоматические обновления системы не подтверждены. Проверьте unattended-upgrades.'
     fi
     return 0
 }

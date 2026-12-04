@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Короткая точка входа: ставит rns / remna-ssh на Mac / Linux (и запускает мастер),
-# либо устанавливает Remna Node Setup напрямую на Ubuntu VPS (под root).
+# либо устанавливает Remna Node Setup напрямую на VPS с Ubuntu или Debian (под root).
 # Для Windows PowerShell используйте i.ps1.
 REPO_URL='https://github.com/AiGenik/remna-node-setup/raw/HEAD/install.sh'
 

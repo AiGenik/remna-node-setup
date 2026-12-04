@@ -169,7 +169,7 @@ grep -Fqx -- '--force delete deny 8444/tcp comment remna-node-setup:vpn-closed' 
 grep -Fqx -- '--force delete allow from 2001:db8::3 to any port 3003 proto tcp comment remna-node-setup:panel' "$log"
 if grep -Fq 'delete allow 8443/tcp' "$log"; then exit 1; fi
 
-[[ $(security_os_updates_status) == 'Автоматические обновления Ubuntu настроены.' ]]
+[[ $(security_os_updates_status) == 'Автоматические обновления системы настроены.' ]]
 MOCK_UPDATES_STATE=0
 [[ $(security_os_updates_status 2>&1) == *'не подтверждены'* ]]
 MOCK_UPDATES_STATE=1

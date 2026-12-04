@@ -79,7 +79,7 @@ node_preflight() {
 
 # APT retains the engine and its repository if a later application step fails.
 node_prepare_docker() {
-    local architecture key_dir fingerprint package status
+    local architecture key_dir fingerprint package status platform distro suite
     if command -v docker >/dev/null; then
         if _node_docker info >/dev/null 2>&1 && _node_docker compose version >/dev/null 2>&1; then
             return 0
@@ -92,6 +92,8 @@ node_prepare_docker() {
         amd64|arm64) ;;
         *) fail "Образ ноды поддерживает amd64 и arm64."; return 1 ;;
     esac
+    platform=$(release_host_platform /etc/os-release) || return 1
+    read -r distro suite <<< "$platform"
     for package in docker.io containerd runc; do
         status=$(dpkg-query -W -f='${db:Status-Abbrev}' "$package" 2>/dev/null) || status=""
         if [[ $status == ii* ]]; then
@@ -103,7 +105,7 @@ node_prepare_docker() {
     install -d -m 0755 /etc/apt/keyrings || return 1
     key_dir=$(mktemp -d) || return 1
     if ! curl --fail --silent --show-error --location --max-time 30 \
-        https://download.docker.com/linux/ubuntu/gpg -o "$key_dir/key.asc"; then
+        "https://download.docker.com/linux/$distro/gpg" -o "$key_dir/key.asc"; then
         rm -rf -- "$key_dir"
         return 1
     fi
@@ -122,8 +124,8 @@ node_prepare_docker() {
     rm -rf -- "$key_dir"
     cat >"$_node_apt_source" <<EOF_APT || return 1
 Types: deb
-URIs: https://download.docker.com/linux/ubuntu
-Suites: noble
+URIs: https://download.docker.com/linux/$distro
+Suites: $suite
 Components: stable
 Architectures: $architecture
 Signed-By: $_node_apt_key

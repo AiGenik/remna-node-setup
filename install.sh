@@ -44,7 +44,7 @@ release_wait_for_apt() {
     local deadline=$((SECONDS + 600)) start=$SECONDS elapsed holder last_log=-15
     if ! release_apt_is_busy; then return 0; fi
     holder=$(_release_apt_holder)
-    printf 'Системное обновление Ubuntu (%s) ещё выполняется — ожидаем освобождения (до 10 мин).\n' "$holder" >&2
+    printf 'Системное обновление APT (%s) ещё выполняется — ожидаем освобождения (до 10 мин).\n' "$holder" >&2
     while release_apt_is_busy; do
         elapsed=$((SECONDS - start))
         if (( SECONDS >= deadline )); then
@@ -345,6 +345,18 @@ bash install.sh --client
 USAGE
 }
 
+release_host_platform() (
+    local ID='' VERSION_ID=''
+    # shellcheck source=/dev/null
+    source "$1" || return 1
+    case "$ID:$VERSION_ID" in
+        ubuntu:24.04) printf '%s\n' 'ubuntu noble' ;;
+        debian:12) printf '%s\n' 'debian bookworm' ;;
+        debian:13) printf '%s\n' 'debian trixie' ;;
+        *) release_error 'Поддерживаются Ubuntu 24.04, Debian 12 и Debian 13.'; return 1 ;;
+    esac
+)
+
 release_install_main() (
     local repository="" tag="" stage source config_dir=/etc/remna-node-setup
     local pending_repo=""
@@ -372,14 +384,7 @@ release_install_main() (
         release_error 'Запустите установщик через sudo.'
         return 1
     fi
-    if ! (
-        # shellcheck source=/dev/null
-        source /etc/os-release
-        [[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 ]]
-    ); then
-        release_error 'Установщик поддерживает Ubuntu 24.04.'
-        return 1
-    fi
+    release_host_platform /etc/os-release >/dev/null || return 1
     release_acquire_lock nowait || return 1
     if [[ -s /var/lib/remna-node-setup/pending ]]; then
         release_error 'Сначала подтвердите или отмените ожидающие сетевые изменения.'

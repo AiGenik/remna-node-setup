@@ -4,7 +4,7 @@
 
 [Последний релиз](https://github.com/AiGenik/remna-node-setup/releases/latest) · [Документация](docs/Обзор.md) · [Проверки GitHub Actions](https://github.com/AiGenik/remna-node-setup/actions/workflows/release.yml) · [MIT](LICENSE)
 
-**Требования.** Отдельный VPS с Ubuntu 24.04 LTS и systemd на amd64 или arm64, доступ по SSH с правами администратора и действующая панель Remnawave.
+**Требования.** Отдельный VPS с Ubuntu 24.04 LTS, Debian 12 или Debian 13 и systemd на amd64 или arm64, доступ по SSH с правами администратора и действующая панель Remnawave.
 
 ## Быстрый старт
 
@@ -79,9 +79,9 @@ sudo remna-node-setup update tool
 
 - [Установка](docs/Установка.md) · данные из панели, выбор компонентов и входящих портов.
 - [Эксплуатация](docs/Эксплуатация.md) · диагностика, обновления и восстановление.
-- [Разработка](docs/Разработка.md) · локальные проверки и сборка архива на Ubuntu.
+- [Разработка](docs/Разработка.md) · локальные проверки и сборка архива на Ubuntu и Debian.
 - [История выпусков](https://github.com/AiGenik/remna-node-setup/releases) · изменения и файлы релизов.
-- [GitHub Issues](https://github.com/AiGenik/remna-node-setup/issues) · сообщите версию скрипта, версию Ubuntu и команду с ошибкой. Перед публикацией удалите ключи, пароли и токены из вывода.
+- [GitHub Issues](https://github.com/AiGenik/remna-node-setup/issues) · сообщите версию скрипта, дистрибутив и его версию, а также команду с ошибкой. Перед публикацией удалите ключи, пароли и токены из вывода.
 - [Безопасность](SECURITY.md) · конфиденциальное сообщение об уязвимости.
 
 Для работы в Obsidian откройте папку `docs` как хранилище. Начните с заметки [Обзор](docs/Обзор.md).

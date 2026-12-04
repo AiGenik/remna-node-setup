@@ -33,7 +33,7 @@ SIMULATION=ok
         held_lock=
     }
     release_wait_for_apt 2>"$errors"
-    grep -Fq 'Системное обновление Ubuntu' "$errors"
+    grep -Fq 'Системное обновление APT' "$errors"
     grep -Fq 'APT свободен' "$errors"
     [[ $(< "$service_state") == inactive ]]
 
@@ -188,3 +188,49 @@ grep -Fq 'Не удалось обновить индексы APT.' "$errors"
 (( $(wc -l < "$log") == 1 ))
 
 printf '%s\n' 'Выбор версий APT, режим только обновлений и проверки безопасного применения пройдены.'
+
+(
+    # shellcheck source=lib/node.sh
+    source "$PROJECT_DIR/lib/node.sh"
+    os_release=$test_dir/os-release
+    id='' version='' suite=''
+    for platform_case in 'ubuntu 24.04 noble' 'debian 12 bookworm' 'debian 13 trixie'; do
+        read -r id version suite <<< "$platform_case"
+        printf 'ID=%s\nVERSION_ID="%s"\n' "$id" "$version" > "$os_release"
+        [[ $(release_host_platform "$os_release") == "$id $suite" ]]
+    done
+    printf 'ID=debian\nVERSION_ID=11\n' > "$os_release"
+    if release_host_platform "$os_release" >/dev/null 2>&1; then exit 1; fi
+
+    release_host_platform() { printf '%s\n' "$id $expected_suite"; }
+    # shellcheck disable=SC2317 # Called by node_prepare_docker through the builtin name.
+    command() {
+        if [[ $* == '-v docker' ]]; then return 1; fi
+        builtin command "$@"
+    }
+    dpkg() { [[ $* == --print-architecture ]] && printf '%s\n' amd64; }
+    dpkg-query() { return 1; }
+    apt_install_missing() { :; }
+    apt_install_current() { [[ $* == 'docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin' ]]; }
+    systemctl() { [[ $* == 'enable --now docker.service' ]]; }
+    _node_docker() { [[ $* == 'compose version' ]]; }
+    install() {
+        if [[ $* == '-d -m 0755 /etc/apt/keyrings' ]]; then return 0; fi
+        command install "$@"
+    }
+    curl() {
+        local -a arguments=("$@")
+        [[ ${arguments[-3]} == "https://download.docker.com/linux/$id/gpg" ]] || return 1
+        printf 'fixture\n' > "${@: -1}"
+    }
+    gpg() { printf '%s\n' 'pub:' 'fpr:::::::::9DC858229FC7DD38854AE2D88D81803C0EBFCD88:'; }
+    _node_apt_key=$test_dir/docker.asc
+    _node_apt_source=$test_dir/docker.sources
+    for platform_case in 'ubuntu noble' 'debian bookworm' 'debian trixie'; do
+        read -r id expected_suite <<< "$platform_case"
+        node_prepare_docker
+        grep -Fxq "URIs: https://download.docker.com/linux/$id" "$_node_apt_source"
+        grep -Fxq "Suites: $expected_suite" "$_node_apt_source"
+        grep -Fxq "Signed-By: $_node_apt_key" "$_node_apt_source"
+    done
+)

@@ -13,10 +13,7 @@ ensure_host() {
         fail 'Запустите команду через sudo.'
         return 1
     fi
-    if ! grep -qx 'ID=ubuntu' /etc/os-release || ! grep -qx 'VERSION_ID="24.04"' /etc/os-release; then
-        fail 'Поддерживается Ubuntu 24.04.'
-        return 1
-    fi
+    release_host_platform /etc/os-release >/dev/null || return 1
     case "$(uname -m)" in
         x86_64|aarch64) ;;
         *) fail 'Поддерживаются amd64 и arm64.'; return 1 ;;
