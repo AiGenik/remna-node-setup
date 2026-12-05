@@ -27,10 +27,13 @@ UI_CLEAR=no
 
 # shellcheck disable=SC2317 # The menu calls these fixture functions from sourced modules.
 (
-    rc=2 managed=yes pending=no busy=no saved='CA,DE,NL' pool_changed=no
+    rc=22 managed=yes pending=no busy=no saved='CA,DE,NL' pool_changed=no
     _psiphon_environment="$fixture/check-env"
     printf 'EGRESS_REGION=CA\n' > "$_psiphon_environment"
-    psiphon_check_gemini() { return "$rc"; }
+    psiphon_check_gemini() {
+        if [[ ${3:-} != setup-result && $rc == 22 ]]; then return 2; fi
+        return "$rc"
+    }
     psiphon_is_managed() { [[ $managed == yes ]]; }
     _psiphon_settings_region() { printf '%s\n' "$saved"; }
     psiphon_active_port() { echo 1081; }
@@ -41,14 +44,14 @@ UI_CLEAR=no
     }
     require_no_pending() { [[ $pending == no ]]; }
     psiphon_apply_settings() {
-        [[ -s "$fixture/menu-lock" ]] && printf '%s %s\n' "$@" > "$fixture/changed-region"
+        [[ -s "$fixture/menu-lock" && $3 == setup-result ]] && printf '%s %s\n' "$1" "$2" > "$fixture/changed-region"
     }
     check_rejected() {
         local expected=$1 input=$2 status=0
         psiphon_check_menu <<< "$input" >"$fixture/screen" 2>"$fixture/prompt" || status=$?
         [[ $status == "$expected" && ! -e $fixture/changed-region ]]
     }
-    for rc in 0 1 3 4; do
+    for rc in 0 1 2 3 4; do
         check_rejected "$rc" $'y\nNL'
         [[ ! -s $fixture/prompt ]]
     done
@@ -62,18 +65,18 @@ UI_CLEAR=no
         grep -Fq 'Изменения установки Psiphon отменены.' "$fixture/prompt"
         if grep -Fq 'Команда завершилась с ошибкой.' "$fixture/prompt"; then exit 1; fi
     )
-    rc=2 managed=no
-    check_rejected 2 $'y\nNL'
+    rc=22 managed=no
+    check_rejected 22 $'y\nNL'
     [[ ! -s $fixture/prompt ]]
     managed=yes
-    check_rejected 2 ''
+    check_rejected 22 ''
     grep -Fq 'на DE и повторить проверку Gemini? [y/N]' "$fixture/prompt"
     grep -Fq 'настройки Psiphon сохранены' "$fixture/screen"
     busy=yes
     check_rejected 1 $'y\nNL'
     busy=no pending=yes
     check_rejected 1 $'y\nNL'
-    pending=no
+    pending=no rc=21
     psiphon_check_menu <<< 'y' >"$fixture/screen" 2>"$fixture/prompt"
     [[ $(<"$fixture/changed-region") == 'DE,NL,CA 1081' ]]
     rm "$fixture/changed-region"
@@ -93,9 +96,59 @@ UI_CLEAR=no
     [[ $(<"$fixture/changed-region") == 'NL 1081' ]]
     # Even on a terminal the CLI command performs only the probe.
     rm "$fixture/changed-region"
-    command_rc=0
+    rc=22 command_rc=0
     dispatch psiphon check <<< $'y\nNL' >"$fixture/screen" 2>"$fixture/prompt" || command_rc=$?
     [[ $command_rc == 2 && ! -s $fixture/prompt && ! -e $fixture/changed-region ]]
+)
+
+# Use the actual component menu and progress renderer. The fixture replaces
+# package installation and tunnel apply, recording every requested country.
+# shellcheck disable=SC2317 # The wizard invokes the callbacks in ui_run.
+(
+    psiphon_select_settings() { PSIPHON_REGION=DE; PSIPHON_PORT=1081; }
+    psiphon_choose_ru() { echo no; }
+    apt_install_missing() { :; }
+    node_prepare_docker() { :; }
+    psiphon_is_managed() { return 1; }
+    _psiphon_existing_install() { [[ ${external:-no} == yes ]]; }
+    psiphon_apply_settings() {
+        [[ $2 == 1081 && $3 == setup-result ]] || return 1
+        printf '%s\n' "$1" >> "$fixture/attempts"
+        [[ ${1%%,*} == CA ]] || return "$verdict"
+    }
+    psiphon_status() { :; }
+    psiphon_show_profile() { echo 'Профиль готов'; }
+
+    verdict=21
+    show_menu <<< $'2\n8\ny\ny\nCA\n\nq' > "$fixture/screen" 2> "$fixture/prompt"
+    [[ $(< "$fixture/attempts") == $'DE\nCA' ]]
+    grep -Fq 'Профиль готов' "$fixture/screen"
+    for verdict in 21 22; do
+        : > "$fixture/attempts"
+        show_menu <<< $'2\n8\ny\nn\n\nq' > "$fixture/screen" 2> "$fixture/prompt"
+        [[ $(< "$fixture/attempts") == DE ]]
+        grep -Fq 'Выбрать другой регион' "$fixture/prompt"
+        if grep -Fq 'Команда завершилась с ошибкой.' "$fixture/prompt"; then exit 1; fi
+    done
+    for verdict in 1 2 3 4; do
+        : > "$fixture/attempts"
+        show_menu <<< $'2\n8\ny\n\nq' > "$fixture/screen" 2> "$fixture/prompt"
+        [[ $(< "$fixture/attempts") == DE ]]
+        if grep -Fq 'Выбрать другой регион' "$fixture/prompt"; then exit 1; fi
+    done
+    external=yes verdict=21
+    show_menu <<< $'2\n8\ny\n\nq' > "$fixture/screen" 2> "$fixture/prompt"
+    if grep -Fq 'Выбрать другой регион' "$fixture/prompt"; then exit 1; fi
+
+    # A retry in the full wizard advances exactly one phase and retains the configured pool.
+    UI_INSTALL_CANCEL_FILE=$fixture/cancel
+    : > "$UI_INSTALL_CANCEL_FILE"
+    : > "$fixture/attempts"
+    external=no verdict=22 PSIPHON_REGION=DE,CA,NL PSIPHON_PORT=1081
+    UI_INSTALL_PHASES=('Gemini через Psiphon')
+    UI_PROGRESS_DONE=0
+    psiphon_setup_phase ui_install_phase <<< $'y\nCA' > "$fixture/screen" 2> "$fixture/prompt"
+    [[ $(< "$fixture/attempts") == $'DE,CA,NL\nCA,NL,DE' && $UI_PROGRESS_DONE == 1 ]]
 )
 
 # Menu positions and expected terminal handlers are independent of MENU_ACTIONS.

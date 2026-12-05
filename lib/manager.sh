@@ -470,9 +470,9 @@ install_wizard() {
     fi
     if [[ $gemini == yes ]]; then
         if [[ $install_node == no ]]; then ui_install_phase node_prepare_docker || return; fi
-        if ! ui_install_phase psiphon_apply_settings "$PSIPHON_REGION" "$PSIPHON_PORT"; then
+        if ! psiphon_setup_phase ui_install_phase; then
             ui_install_checkpoint || return
-            warn 'Не удалось настроить Psiphon. Повторите настройку Gemini в [2] → [8].'
+            warn 'Этап Gemini не завершён. Открыть его снова можно в [2] → [8].'
             if [[ $UI_CLEAR == yes ]] && has_scope "$scope" network; then ui_network_confirmation; fi
             return 1
         fi

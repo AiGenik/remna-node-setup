@@ -296,7 +296,7 @@ with Terminal() as terminal:
     terminal.enter("n")
     terminal.expect("Настроить Gemini через Psiphon? [Y/n]")
     terminal.enter("y")
-    terminal.expect("Регион Psiphon (auto, DE, NL, US) → [auto]")
+    terminal.expect("Регион Psiphon (auto или код страны, например CA, DE, NL) → [auto]")
     terminal.enter("nl")
     terminal.expect("Локальный порт SOCKS5 → [1080]")
     terminal.enter("1081")

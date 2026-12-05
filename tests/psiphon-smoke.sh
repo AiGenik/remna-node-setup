@@ -27,6 +27,7 @@ psiphon_outbound 1080 | jq -e '
     cat > "$_psiphon_gemini_check" <<'PROBE'
 #!/bin/sh
 [ -z "$NO_PROXY$no_proxy" ] || exit 7
+if [ -n "${TEST_CHANGED_ENV:-}" ]; then printf '%s\n' "$TEST_CHANGED_ENV" > "$TEST_PROBE_ENV"; fi
 printf '%s\n' "$TEST_GEMINI_OUTPUT"
 exit "$TEST_GEMINI_STATUS"
 PROBE
@@ -36,10 +37,17 @@ PROBE
         local expected=$1 result=0
         TEST_GEMINI_STATUS=$2 TEST_GEMINI_OUTPUT=$3
         rm -f "$STATE_DIR/gemini-check.lock"
-        psiphon_check_gemini >/dev/null 2>&1 || result=$?
+        psiphon_check_gemini '' check "${4-}" >/dev/null 2>&1 || result=$?
         [[ $result == "$expected" ]]
     }
+    history=$STATE_DIR/gemini-history.json
+    [[ $(_psiphon_gemini_history NL 1081) == *'Сохранённых проверок Gemini пока нет'* ]]
     check_result 0 0 'ok — Gemini replies, and places this exit in Amsterdam'
+    jq -e '.last_success == .last_check and
+        (.last_check | .region == "NL" and .port == 1081 and .verdict == "reply" and
+            (.at | fromdateiso8601 > 0) and (keys == ["at", "port", "region", "verdict"]))' "$history" >/dev/null
+    [[ $(stat -c '%a' "$history") == 600 ]]
+    first_check=$(<"$history")
     if psiphon_check_gemini >"$fixture/repeat" 2>&1; then exit 1; fi
     grep -Fq 'Новый запрос не отправлен' "$fixture/repeat"
     (
@@ -48,6 +56,7 @@ PROBE
         if psiphon_check_gemini 1081 configure >"$fixture/repeat" 2>&1; then exit 1; fi
         grep -Fq 'Проверка Gemini уже выполняется' "$fixture/repeat"
     )
+    [[ $(<"$history") == "$first_check" ]]
     check_result 4 0 'HTTP 200'
     check_result 4 0 ''
     check_result 3 3 'CAPTCHA'
@@ -64,15 +73,50 @@ PROBE
     [[ $(cat "$STATE_DIR/gemini-check.lock") == "$before" ]]
     if psiphon_check_gemini >"$fixture/repeat" 2>&1; then exit 1; fi
     grep -Fq 'Пауза между проверками' "$fixture/repeat"
+    printf 'SOCKS_PORT=1081\nEGRESS_REGION=DE\n' > "$_psiphon_environment"
     check_result 1 1 'REFUSED — Gemini declines this exit'
+    jq '.last_success.private = "discard this"' "$history" > "$fixture/extra-field"
+    mv "$fixture/extra-field" "$history"
+    check_result 21 1 'REFUSED — Gemini declines this exit' setup-result
+    jq -e '.last_success | keys == ["at", "port", "region", "verdict"]' "$history" >/dev/null
+    jq -e '.last_check.region == "DE" and .last_check.verdict == "refused" and .last_success.region == "NL"' "$history" >/dev/null
+    _psiphon_gemini_history NL 1081 > "$fixture/history-screen"
+    grep -F 'DE, 127.0.0.1:1081 (другой регион или порт)' "$fixture/history-screen" | grep -q 'Gemini отклонил сообщение'
+    grep -F 'Последний успешный тест Gemini' "$fixture/history-screen" | grep -q 'NL, 127.0.0.1:1081'
+    printf '{bad JSON' > "$history"
+    check_result 1 1 'REFUSED — Gemini declines this exit'
+    jq -e '.last_check.verdict == "refused" and .last_success == null' "$history" >/dev/null
+    printf '{bad JSON' > "$history"
+    printf 'SOCKS_PORT=1081\nEGRESS_REGION=CA\n' > "$_psiphon_environment"
+    check_result 0 0 'ok — Gemini replies, and places this exit in Toronto'
+    jq -e '.last_check == .last_success and .last_success.region == "CA"' "$history" >/dev/null
+    if grep -qE 'Amsterdam|Toronto|127\.0\.0\.1' "$history"; then exit 1; fi
+    export TEST_PROBE_ENV=$_psiphon_environment
+    for changed in $'SOCKS_PORT=1081\nEGRESS_REGION=DE' $'SOCKS_PORT=1080\nEGRESS_REGION=CA'; do
+        snapshot=$(<"$history")
+        TEST_CHANGED_ENV="$changed" check_result 4 3 'CAPTCHA' setup-result
+        [[ $(<"$history") == "$snapshot" && $(<"$STATE_DIR/gemini-check.lock") == *' google' ]]
+        printf 'SOCKS_PORT=1081\nEGRESS_REGION=CA\n' > "$_psiphon_environment"
+    done
+    check_result 22 2 'inconclusive (no reply)' setup-result
     check_result 2 2 'inconclusive (no reply)'
     check_result 2 124 ''
     check_result 4 2 'inconclusive (page answered 200, without the session fields)'
+    snapshot=$(<"$history")
     systemctl() { return 0; }
     check_result 4 0 'ok — Gemini replies, and places this exit in Amsterdam'
+    [[ $(<"$history") == "$snapshot" ]]
     systemctl() { return 1; }
     _psiphon_socks_ready() { return 1; }
-    check_result 2 0 'ok — Gemini replies, and places this exit in Amsterdam'
+    check_result 2 0 'ok — Gemini replies, and places this exit in Amsterdam' setup-result
+    [[ $(<"$history") == "$snapshot" ]]
+    (
+        mkdir -p "$fixture/history-failure/gemini-history.json"
+        _psiphon_socks_ready() { return 0; }
+        STATE_DIR=$fixture/history-failure psiphon_check_gemini > "$fixture/write-error" 2>&1
+        grep -Fq 'Не удалось сохранить историю' "$fixture/write-error"
+        grep -Fq 'Gemini ответил на тестовое сообщение' "$fixture/write-error"
+    )
     rm "$_psiphon_gemini_check"
     check_result 4 0 ''
 )
@@ -332,11 +376,11 @@ resolved=$(_psiphon_prepare_source "$stage_v15" 2>/dev/null)
     export TEST_PSIPHON_ENV=$_psiphon_environment
     cat > "$_psiphon_gemini_check" <<'PROBE'
 #!/bin/sh
-if grep -qx EGRESS_REGION=NL "$TEST_PSIPHON_ENV"; then
-    echo 'ok — Gemini replies, and places this exit in Amsterdam'
-else
-    echo CAPTCHA; exit 3
-fi
+case "$(sed -n 's/^EGRESS_REGION=//p' "$TEST_PSIPHON_ENV")" in
+    NL|CA) echo 'ok — Gemini replies, and places this exit in the configured region' ;;
+    DE) echo 'REFUSED — Gemini declines this exit (error 1060, no reply)'; exit 1 ;;
+    *) echo CAPTCHA; exit 3 ;;
+esac
 PROBE
     chmod +x "$_psiphon_gemini_check"
     _psiphon_prepare_source() {
@@ -361,25 +405,40 @@ INSTALLER
         if [[ ${restore_broken:-no} == yes ]]; then echo 'fixture restore failed' >&2; return 1; fi
     }
     rc=0
-    _psiphon_install DE 1081 >"$fixture/install-failure" 2>&1 || rc=$?
+    _psiphon_install GB 1081 >"$fixture/install-failure" 2>&1 || rc=$?
     [[ $rc == 3 ]]
     tail -n 4 "$fixture/install-failure" >"$fixture/visible"
     grep -Fq 'Google запросил проверку необычного трафика' "$fixture/visible"
     grep -Fq 'Изменения установки Psiphon отменены.' "$fixture/visible"
+    if grep -Fq 'восстановлен регион' "$fixture/install-failure"; then exit 1; fi
     [[ ! -e $_psiphon_environment && ! -e $STATE_DIR/psiphon.json ]]
     # Retry from the wizard immediately, with the old Google deadline still present.
     UI_INTERACTIVE=yes
     _psiphon_install NL 1081
     [[ $(jq -er .region "$STATE_DIR/psiphon.json") == NL ]]
+    # The watchdog can change the active region independently of the marker.
+    # Report the region restored from the snapshot, not the rejected country or the marker.
+    jq '.region = "FI,NL"' "$STATE_DIR/psiphon.json" >"$fixture/saved-pool"
+    cat "$fixture/saved-pool" >"$STATE_DIR/psiphon.json"
     rc=0
-    restore_broken=yes _psiphon_install DE 1081 >"$fixture/restore-failure" 2>&1 || rc=$?
+    _psiphon_install DE 1081 configure setup-result >"$fixture/region-refused" 2>&1 || rc=$?
+    [[ $rc == 21 ]]
+    tail -n 4 "$fixture/region-refused" >"$fixture/visible"
+    grep -Fq 'Gemini отклонил сообщение' "$fixture/visible"
+    grep -Fq 'В настройках Psiphon восстановлен регион NL.' "$fixture/visible"
+    [[ $(_psiphon_env_region) == NL && $(jq -er .region "$STATE_DIR/psiphon.json") == FI,NL ]]
+    rc=0
+    restore_broken=yes _psiphon_install DE 1081 configure setup-result >"$fixture/restore-failure" 2>&1 || rc=$?
     [[ $rc == 1 ]]
     tail -n 4 "$fixture/restore-failure" >"$fixture/visible"
-    grep -Fq 'Google запросил проверку необычного трафика' "$fixture/visible"
+    grep -Fq 'Gemini отклонил сообщение' "$fixture/visible"
     grep -Fq 'Не удалось полностью отменить изменения Psiphon.' "$fixture/visible"
+    if grep -Fq 'восстановлен регион' "$fixture/restore-failure"; then exit 1; fi
     rollback_log=$(sed -n 's/^Журнал: //p' "$fixture/visible")
     grep -Fq 'fixture restore failed' "$rollback_log"
-    [[ $(_psiphon_env_region) == NL && $(jq -er .region "$STATE_DIR/psiphon.json") == NL ]]
+    [[ $(_psiphon_env_region) == NL && $(jq -er .region "$STATE_DIR/psiphon.json") == FI,NL ]]
+    _psiphon_install CA 1081 configure setup-result
+    [[ $(_psiphon_env_region) == CA && $(jq -er .region "$STATE_DIR/psiphon.json") == CA ]]
 )
 
 printf '%s\n' 'psiphon-smoke OK'
