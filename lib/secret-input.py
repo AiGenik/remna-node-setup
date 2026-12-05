@@ -3,10 +3,28 @@ import select
 import signal
 import sys
 import termios
+import time
 from copy import deepcopy
 
 
 PASTE_END = b"\x1b[201~"
+
+
+def session_bytes(fd):
+    session = os.environ.get("UI_MENU_SESSION_ID")
+    path = os.environ.get("UI_MENU_SESSION_PATH")
+    next_check = 0
+    while True:
+        if session:
+            now = time.monotonic()
+            if now >= next_check:
+                with open(path, encoding="ascii") as marker:
+                    if marker.readline().rstrip("\n") != session:
+                        raise EOFError
+                next_check = now + 0.25
+            if not select.select([fd], [], [], max(0, next_check - now))[0]:
+                continue
+        yield os.read(fd, 1)
 
 
 def escape_sequence(fd):
@@ -21,9 +39,9 @@ def escape_sequence(fd):
     return sequence
 
 
-def pasted_text(fd):
+def pasted_text(chars):
     pasted = bytearray()
-    while char := os.read(fd, 1):
+    while char := next(chars):
         pasted.extend(char)
         if pasted.endswith(PASTE_END):
             return pasted[:-len(PASTE_END)].rstrip(b"\r\n")
@@ -31,6 +49,7 @@ def pasted_text(fd):
 
 
 def read_secret(fd, prompt, redraw):
+    chars = session_bytes(fd)
     value = bytearray()
     dirty = False
     print(prompt, end="", file=sys.stderr, flush=True)
@@ -39,14 +58,14 @@ def read_secret(fd, prompt, redraw):
             print(f"\r\x1b[K{prompt}Введено {len(value)} симв.", end="", file=sys.stderr, flush=True)
             dirty = False
 
-        char = os.read(fd, 1)
+        char = next(chars)
         if char in (b"\r", b"\n"):
             return value.decode()
         if not char or char == b"\x04":
             raise EOFError
         if char == b"\x1b":
             if escape_sequence(fd) == b"[200~":
-                pasted = pasted_text(fd)
+                pasted = pasted_text(chars)
                 if b"\n" in pasted or b"\r" in pasted:
                     value.clear()
                     print("\n  Скопируйте только поле Secret Key или одну строку SECRET_KEY.", file=sys.stderr)

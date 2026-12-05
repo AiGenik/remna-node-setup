@@ -4,6 +4,7 @@
 RELEASE_ROOT=/opt/remna-node-setup
 RELEASE_COMMAND=/usr/local/bin/remna-node-setup
 RELEASE_LOCK=/run/lock/remna-node-setup.lock
+RELEASE_LOCK_TRACKING=no
 RELEASE_ARCHIVE=remna-node-setup.tar.gz
 RELEASE_DEFAULT_REPOSITORY=AiGenik/remna-node-setup
 
@@ -67,6 +68,7 @@ release_wait_for_apt() {
 }
 
 release_acquire_lock() {
+    local -a options=(-xn)
     if [[ ! -e "$RELEASE_LOCK" && ! -L "$RELEASE_LOCK" ]]; then
         (umask 077; set -o noclobber; : > "$RELEASE_LOCK") 2>/dev/null || :
     fi
@@ -75,13 +77,47 @@ release_acquire_lock() {
         return 1
     fi
     exec 9<"$RELEASE_LOCK" || return 1
-    if [[ "${1:-}" == wait ]]; then
-        flock -x 9 || return 1
-    elif ! flock -xn 9; then
+    if [[ ${1:-} == wait ]]; then
+        options=(-x)
+    elif [[ -n ${UI_MENU_SESSION_ID:-} ]]; then
+        options=(-x -w 2)
+    fi
+    if ! flock "${options[@]}" 9; then
+        exec 9<&-
         release_error 'Другая операция ещё выполняется.'
         return 1
     fi
+    : > /proc/self/fd/9 || return 1
+    RELEASE_LOCK_TRACKING=yes
 }
+
+# These records survive shell boundaries, including an exec into a newer release.
+# If a worker is interrupted before it is joined, its inherited flock stays valid.
+release_worker_record() {
+    printf '%s\n' "$1" >> /proc/self/fd/9
+}
+
+release_finish_lock() {
+    local status=$1
+    [[ ${RELEASE_LOCK_TRACKING:-no} == yes ]] || return 0
+    if (( status == 125 )); then return 0; fi
+    if (( status >= 128 )) && ! [[ $status == 130 && -s ${UI_INSTALL_CANCEL_FILE:-} ]]; then return 0; fi
+    if [[ -s /proc/self/fd/9 ]] && ! awk '
+        $0 == "start" { active++; next }
+        $0 == "done" && active > 0 { active--; next }
+        { invalid = 1 }
+        END { exit (invalid || active != 0) }
+    ' /proc/self/fd/9; then return 0; fi
+    flock -u 9
+}
+
+release_run_locked() (
+    trap 'release_finish_lock "$?"' EXIT
+    trap 'trap - EXIT; exit 129' HUP
+    trap 'trap - EXIT; exit 130' INT
+    trap 'trap - EXIT; exit 143' TERM
+    ( "$@" )
+)
 
 release_is_repository() {
     [[ "$1" =~ ^[[:alnum:]][[:alnum:]-]*/[[:alnum:]_.-]+$ && "${1##*/}" != . && "${1##*/}" != .. ]]
@@ -411,8 +447,7 @@ release_host_platform() (
 )
 
 release_install_main() (
-    local repository="" tag="" stage source config_dir=/etc/remna-node-setup
-    local pending_repo="" mode=install
+    local repository="" tag="" mode=install
     case "${1:-}" in
         -h|--help) release_usage; return 0 ;;
         --client)
@@ -444,6 +479,11 @@ release_install_main() (
     fi
     release_host_platform /etc/os-release >/dev/null || return 1
     release_acquire_lock nowait || return 1
+    release_run_locked release_install_payload "$repository" "$tag" "$mode"
+)
+
+release_install_payload() (
+    local repository=$1 tag=$2 mode=$3 stage source pending_repo="" config_dir=/etc/remna-node-setup
     if [[ -s /var/lib/remna-node-setup/pending ]]; then
         release_error 'Сначала подтвердите или отмените ожидающие сетевые изменения.'
         return 1

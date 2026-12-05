@@ -87,6 +87,33 @@ env HOME="$fixture/home" TMPDIR="$fixture/downloads" PATH="$fixture/mocks:$PATH"
     setsid --wait bash "$PROJECT_DIR/i" --client root@test-vps </dev/null
 [[ -z $(ls -A "$fixture/downloads") ]]
 
+# A detached helper can keep the descriptor after its parent exits. Release an
+# orderly operation; retain exclusion if an unjoined writer is still running.
+# shellcheck disable=SC2317 # The fixture callbacks run inside release_run_locked.
+(
+    RELEASE_LOCK=$fixture/worker-test.lock
+    pid_file=$fixture/worker-test.pid
+    trap 'if [[ -s $pid_file ]]; then kill "$(<"$pid_file")" 2>/dev/null || :; fi' EXIT
+    launch_helper() {
+        sleep 30 >/dev/null 2>&1 &
+        printf '%s\n' "$!" > "$pid_file"
+    }
+    unfinished_worker() {
+        release_worker_record start
+        launch_helper
+        return 1
+    }
+    (release_acquire_lock && release_run_locked launch_helper)
+    kill -0 "$(<"$pid_file")"
+    flock -n "$RELEASE_LOCK" true
+    kill "$(<"$pid_file")"
+    if (release_acquire_lock && release_run_locked unfinished_worker); then exit 1; fi
+    if flock -n "$RELEASE_LOCK" true; then exit 1; fi
+    kill "$(<"$pid_file")"
+    flock -w 2 "$RELEASE_LOCK" true
+    rm -f -- "$pid_file"
+)
+
 release_acquire_lock nowait
 if (exec 9<&-; release_acquire_lock nowait) 2>/dev/null; then
     printf 'Параллельная команда смогла получить блокировку.\n' >&2

@@ -254,13 +254,80 @@ valid_domain() {
     [[ $1 =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ ]]
 }
 
+ui_process_start() {
+    local stat
+    local -a fields
+    [[ $1 =~ ^[0-9]+$ && -r /proc/$1/stat ]] || return 1
+    IFS= read -r stat 2>/dev/null < "/proc/$1/stat" || return 1
+    read -r -a fields <<< "${stat##*) }"
+    [[ ${fields[19]:-} =~ ^[0-9]+$ && ${fields[0]} != Z && ${fields[0]} != X ]] || return 1
+    printf '%s\n' "${fields[19]}"
+}
+
+ui_menu_session_begin() {
+    local transport=${1:-} pid=$BASHPID pending boot start owner old_boot born order
+    UI_MENU_SESSION_PATH=$STATE_DIR/menu-session
+    # exec after a tool update keeps the same PID and the original session.
+    if [[ ${UI_MENU_SESSION_ID:-} == "$pid."* ]]; then return 0; fi
+    IFS= read -r boot < /proc/sys/kernel/random/boot_id || return
+    start=$(ui_process_start "$pid") || return
+    UI_MENU_SESSION_ID=$pid.$boot.$start.${transport:-$start}
+    export UI_MENU_SESSION_ID UI_MENU_SESSION_PATH
+    {
+        flock -x 8 || return 1
+        # A slow update from an earlier SSH login may finish after a later login opened its menu.
+        if [[ $transport =~ ^[0-9]+$ && -f $UI_MENU_SESSION_PATH ]] &&
+            IFS=. read -r owner old_boot born order < "$UI_MENU_SESSION_PATH" &&
+            [[ $boot == "$old_boot" && $order =~ ^[0-9]+$ ]] && (( order > transport )) &&
+            [[ $(ui_process_start "$owner") == "$born" ]]; then
+            return 0
+        fi
+        pending=$(mktemp "$STATE_DIR/.menu-session.XXXXXXXXXX") || return
+        if ! printf '%s\n' "$UI_MENU_SESSION_ID" > "$pending" || ! mv -fT -- "$pending" "$UI_MENU_SESSION_PATH"; then
+            rm -f -- "$pending"
+            return 1
+        fi
+    } 8>> "$STATE_DIR/menu-session.lock"
+}
+
+ui_menu_session_current() {
+    local current
+    [[ -n ${UI_MENU_SESSION_ID:-} ]] || return 0
+    [[ -f ${UI_MENU_SESSION_PATH:-} ]] &&
+        IFS= read -r current < "$UI_MENU_SESSION_PATH" && [[ $current == "$UI_MENU_SESSION_ID" ]]
+}
+
+ui_read_line() {
+    if [[ -z ${UI_MENU_SESSION_ID:-} ]]; then IFS= read -r "$1"; return; fi
+    local part previous='' status
+    while ui_menu_session_current; do
+        if IFS= read -r -t 0.25 part; then
+            ui_menu_session_current || return 1
+            printf -v "$1" '%s' "$previous$part"
+            return 0
+        else
+            status=$?
+            (( status > 128 )) || return "$status"
+            previous+=$part
+        fi
+    done
+    return 1
+}
+
 ui_install_checkpoint() {
-    if [[ -n ${UI_INSTALL_CANCEL_FILE:-} && -s $UI_INSTALL_CANCEL_FILE ]]; then return 130; fi
+    if [[ -n ${UI_INSTALL_CANCEL_FILE:-} && -s $UI_INSTALL_CANCEL_FILE ]]; then
+        if [[ -n ${UI_INSTALL_WORKER_TOKEN:-} ]]; then
+            # Let ui_run distinguish a completed checkpoint from a worker killed by SIGINT.
+            printf '%s\n' "$UI_INSTALL_WORKER_TOKEN" >> "$UI_INSTALL_CANCEL_FILE" || return 1
+            return 122
+        fi
+        return 130
+    fi
 }
 
 ui_install_input() {
     if [[ -n ${UI_INSTALL_CANCEL_FILE:-} && $1 == [qQ] ]]; then
-        printf 'cancel\n' > "$UI_INSTALL_CANCEL_FILE" || return
+        printf 'cancel\n' >> "$UI_INSTALL_CANCEL_FILE" || return
         return 130
     fi
 }
@@ -273,7 +340,7 @@ prompt() {
     else
         printf '%s%s%s ' "${UI_BOLD:-}" "$message" "${UI_RESET:-}" >&2
     fi
-    IFS= read -r answer || return
+    ui_read_line answer || return
     ui_install_input "$answer" || return
     printf '%s\n' "${answer:-$default}"
 }

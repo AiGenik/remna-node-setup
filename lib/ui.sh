@@ -253,7 +253,7 @@ ui_pause() {
         printf ' · q + Enter — в главное меню' >&2
     fi
     printf ' ' >&2
-    IFS= read -r answer || return
+    ui_read_line answer || return
     if [[ ${2-} == main && $answer == [qQ] ]]; then return 130; fi
     ui_install_input "$answer"
 }
@@ -306,12 +306,16 @@ ui_run() {
         return
     fi
     (
-        local output pid='' status=0 mark='✓' mark_color=${UI_OK:-$UI_BOLD}
+        local output pid='' worker_token='' status=0 mark='✓' mark_color=${UI_OK:-$UI_BOLD}
         local start=$SECONDS elapsed=0 last_elapsed=-1 last='' line limit=16 cancelling=no
         local width=$((UI_COLUMNS - 1))
         output=$(mktemp) || return
         trap 'if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || :; fi; rm -f -- "$output"' EXIT
-        "$@" </dev/null > "$output" 2>&1 &
+        if [[ ${RELEASE_LOCK_TRACKING:-no} == yes ]]; then
+            release_worker_record start || return 1
+            worker_token=${output##*/}
+        fi
+        UI_INSTALL_WORKER_TOKEN=$worker_token "$@" </dev/null > "$output" 2>&1 &
         pid=$!
         if [[ ${UI_INSTALL_PROGRESS:-no} == yes || -n ${UI_INSTALL_CANCEL_FILE:-} ]]; then limit=4; fi
         if [[ $UI_CLEAR != yes ]]; then
@@ -338,6 +342,11 @@ ui_run() {
         done
         wait "$pid" || status=$?
         pid=''
+        if [[ ${RELEASE_LOCK_TRACKING:-no} == yes ]] && (( status < 128 && status != 125 )); then
+            release_worker_record 'done' || return 1
+        fi
+        if (( status == 122 )) && [[ -n $worker_token && -s ${UI_INSTALL_CANCEL_FILE:-} ]] &&
+           grep -Fxq -- "$worker_token" "$UI_INSTALL_CANCEL_FILE"; then ui_install_checkpoint || status=$?; fi
         elapsed=$((SECONDS - start))
         if (( status != 0 )); then mark='×'; mark_color=${UI_DANGER:-$UI_BOLD}; fi
         last=''
@@ -557,11 +566,11 @@ MENU_ACTIONS=(
 ui_enter_menu_screen() {
     local enter_screen leave_screen
     UI_MENU_SCREEN_EXIT=
+    trap ui_menu_exit EXIT
     if [[ $UI_CLEAR == yes ]] &&
         enter_screen=$(tput smcup 2>/dev/null) && leave_screen=$(tput rmcup 2>/dev/null) &&
         [[ -n $enter_screen && -n $leave_screen ]]; then
         UI_MENU_SCREEN_EXIT=$leave_screen
-        trap ui_leave_menu_screen EXIT
         trap 'exit 130' INT
         trap 'exit 143' TERM
         trap 'exit 129' HUP
@@ -573,6 +582,15 @@ ui_leave_menu_screen() {
     if [[ -n ${UI_MENU_SCREEN_EXIT:-} ]]; then
         printf '%s' "$UI_MENU_SCREEN_EXIT" || :
         UI_MENU_SCREEN_EXIT=
+    fi
+}
+
+ui_menu_exit() {
+    ui_leave_menu_screen
+    if ! ui_menu_session_current; then
+        # Drop a partially typed line before returning the terminal to the calling shell.
+        if [[ -t 0 ]]; then IFS= read -rs -N 65536 -t 0.05 _ || :; fi
+        info 'Меню закрыто. Открыт новый сеанс мастера.'
     fi
 }
 
@@ -611,7 +629,7 @@ show_menu() {
     local page=main parent title heading choice row section index label action notice=${1-} id snapshots installed_version
     local notice_color=${UI_OK:-$UI_BOLD} result pause_mode
     local -a command=()
-    while true; do
+    while ui_menu_session_current; do
         case "$page" in
             main) title='Главное меню' ;;
             components) title='Установка и настройка по частям' ;;
@@ -661,7 +679,7 @@ show_menu() {
             notice=
         fi
         printf '%s  Номер пункта →%s ' "$UI_BOLD" "$UI_RESET" >&2
-        IFS= read -r choice || return 0
+        ui_read_line choice || return 0
         choice=${choice#"${choice%%[![:space:]]*}"}
         choice=${choice%"${choice##*[![:space:]]}"}
         if [[ $choice == [qQ] ]]; then return 0; fi
@@ -716,6 +734,7 @@ show_menu() {
                 ;;
             *) dispatch "${command[@]}" || result=$? ;;
         esac
+        ui_menu_session_current || return 0
         if (( result == 0 )); then
             if [[ $action == 'update tool' || $action == 'rollback tool' ]]; then
                 ui_restart_menu

@@ -1084,6 +1084,11 @@ dispatch() (
             ;;
     esac
     release_acquire_lock || return
+    release_run_locked dispatch_locked "$@"
+)
+
+dispatch_locked() {
+    local action=${1-} target=${2-}
     case "$action" in
         confirm) [[ $# == 1 ]] || return 2; confirm_network; return ;;
         __ssh-confirm) [[ $# == 2 ]] && valid_ssh_ticket "$target" || return 2; confirm_network "$target"; return ;;
@@ -1146,4 +1151,4 @@ dispatch() (
             esac ;;
         *) usage >&2; return 2 ;;
     esac
-)
+}

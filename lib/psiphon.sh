@@ -277,7 +277,9 @@ psiphon_check_gemini() (
     region=$(_psiphon_env_region) || { warn 'Не удалось прочитать регион Psiphon.'; return 4; }
     if [[ $keep_deadline == no ]]; then printf '%s check\n' "$((now + 60))" > "$gate" || return 4; fi
     info "Проверяю ответ Gemini через SOCKS5 127.0.0.1:$port (регион ${region:-auto}, ожидание до 3 минут)…"
-    output=$(NO_PROXY='' no_proxy='' timeout -k 5s 180s "$_psiphon_gemini_check" 2>&1) || status=$?
+    # Forward terminal signals to the inner timeout, which enforces the deadline for the whole probe group.
+    output=$(NO_PROXY='' no_proxy='' timeout --foreground 0 \
+        timeout -k 5s 180s "$_psiphon_gemini_check" 2>&1) || status=$?
     case "$status:$output" in
         0:'ok — Gemini replies,'*)
             if ! checked_region=$(_psiphon_env_region) ||
@@ -586,7 +588,7 @@ psiphon_select_settings() {
     PSIPHON_REGION=$(wizard_input 'Регион Psiphon (auto, DE, NL, US)' "${region:-auto}" _psiphon_region) || return
     # shellcheck disable=SC2034 # Read by the calling installation wizard.
     PSIPHON_PORT=$(wizard_input 'Локальный порт SOCKS5' "$port" _psiphon_input_port)
-}
+} 9<&- # Read-only probes must not pass the operation lock to their helpers.
 
 psiphon_apply_settings() {
     local region=$1 port=$2 image current
@@ -747,8 +749,7 @@ _psiphon_menu_region_pool() {
 }
 
 psiphon_check_menu() (
-    local result=0 consent current active_region chosen='' port fallback regions question prefix
-    local locked_region locked_port locked_pool locked_active
+    local result=0 consent current active_region chosen='' port fallback regions question
     local -a pool=()
     psiphon_check_gemini || result=$?
     if [[ $result != 2 || ${UI_INTERACTIVE:-no} != yes ]] || ! psiphon_is_managed; then
@@ -774,6 +775,12 @@ psiphon_check_menu() (
         chosen=$(wizard_input 'Новый регион Psiphon (код одной страны)' '' _psiphon_new_region "$active_region") || return "$result"
     fi
     release_acquire_lock nowait || return 1
+    release_run_locked _psiphon_switch_checked_region "$current" "$active_region" "$regions" "$chosen" "$port"
+)
+
+_psiphon_switch_checked_region() (
+    local current=$1 active_region=$2 regions=$3 chosen=$4 port=$5 prefix
+    local locked_region locked_port locked_pool locked_active
     require_no_pending || return 1
     if ! psiphon_is_managed || ! locked_region=$(_psiphon_settings_region) || ! locked_port=$(psiphon_active_port) ||
        ! locked_active=$(_psiphon_env_region) || ! locked_pool=$(_psiphon_menu_region_pool "$locked_region") ||

@@ -17,6 +17,7 @@ holds_db=$test_dir/holds
 UPDATE_FAILURE=no
 SIMULATION=ok
 
+# shellcheck disable=SC2030 # Fake time and cancellation are local to the APT wait fixture.
 (
     service_state=$test_dir/apt-service
     printf 'activating\n' > "$service_state"
@@ -51,6 +52,50 @@ SIMULATION=ok
     result=0
     release_wait_for_apt 2>"$errors" || result=$?
     [[ $result == 130 ]]
+)
+
+# shellcheck disable=SC2317 # The test callbacks run in the background stage.
+(
+    # shellcheck source=lib/ui.sh
+    source "$PROJECT_DIR/lib/ui.sh"
+    # shellcheck source=lib/manager.sh
+    source "$PROJECT_DIR/lib/manager.sh"
+    RELEASE_LOCK=$test_dir/ui.lock
+    UI_INSTALL_CANCEL_FILE=$test_dir/stage-cancel
+    UI_CLEAR=no UI_BOLD='' UI_COLUMNS=80
+    holder=$test_dir/holder
+    trap 'if [[ -s $holder ]]; then kill "$(<"$holder")" 2>/dev/null || :; fi' EXIT
+    release_wait_for_apt() { ui_install_input q || :; }
+    return_status() { ui_install_input q || :; return "$1"; }
+    terminate_stage() {
+        ui_install_input q || :
+        exec env --default-signal=TERM sh -c 'kill -TERM "$$"; exit 99'
+    }
+    run_stage() {
+        local status=0
+        sleep 20 >/dev/null 2>&1 &
+        printf '%s\n' "$!" > "$holder"
+        ui_run 'Подготовка' "$@" || status=$?
+        if [[ ${MASK_STAGE_FAILURE:-no} == yes && $status != 0 ]]; then return 1; fi
+        return "$status"
+    }
+    check_stage() {
+        local expected=$1 expected_lock=$2 result=0 locked=0
+        shift 2
+        : > "$UI_INSTALL_CANCEL_FILE"
+        (release_acquire_lock && release_run_locked run_stage "$@") >/dev/null 2>&1 || result=$?
+        flock -n "$RELEASE_LOCK" true || locked=$?
+        [[ $result == "$expected" && $locked == "$expected_lock" ]] || return 1
+        kill "$(<"$holder")"
+        flock -w 2 "$RELEASE_LOCK" true
+        rm -f -- "$holder"
+    }
+    check_stage 130 0 prepare_install_host
+    check_stage 122 0 return_status 122
+    check_stage 125 1 return_status 125
+    MASK_STAGE_FAILURE=yes check_stage 1 1 return_status 125
+    check_stage 130 1 return_status 130
+    check_stage 143 1 terminate_stage
 )
 
 dpkg-query() {

@@ -407,6 +407,7 @@ finish_network_worker() {
     wait "$alarm" 2>/dev/null || :
     if (( result != 125 )); then
         wait "$worker" 2>/dev/null || :
+        if [[ ${RELEASE_LOCK_TRACKING:-no} == yes ]]; then release_worker_record 'done' || exit 1; fi
         if [[ -s $timed_out ]]; then
             warn 'Операция не уложилась в отведённое время.'
             result=124
@@ -422,6 +423,7 @@ run_network_worker() (
     timed_out=$(mktemp "$STATE_DIR/.network-limit.XXXXXX") || return
     # Both children get separate process groups. Only the mutating group
     # inherits the operation lock, including any unfinished descendants.
+    if [[ ${RELEASE_LOCK_TRACKING:-no} == yes ]]; then release_worker_record start || return 1; fi
     set -m
     (set +m; trap - EXIT INT TERM HUP; UI_INSTALL_BACKGROUND=yes "$@") &
     worker=$!

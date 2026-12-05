@@ -76,6 +76,39 @@ PROBE
     rm "$_psiphon_gemini_check"
     check_result 4 0 ''
 )
+
+# Ctrl-C reaches the wizard's process group while GNU timeout owns a separate group.
+(
+    cat > "$fixture/slow-probe" <<'PROBE'
+#!/bin/sh
+touch "$STATE_DIR/probe-running"
+sleep 15
+PROBE
+    chmod +x "$fixture/slow-probe"
+    export STATE_DIR PROJECT_DIR
+    setsid env --default-signal=INT bash -s >"$fixture/interrupt.log" 2>&1 <<'WIZARD' &
+source "$PROJECT_DIR/lib/common.sh"
+source "$PROJECT_DIR/lib/psiphon.sh"
+_psiphon_environment="$STATE_DIR/vps-psiphon"
+_psiphon_gemini_check="$STATE_DIR/slow-probe"
+_psiphon_socks_ready() { return 0; }
+exec 9>"$STATE_DIR/operation.lock"
+flock -n 9 || exit 1
+UI_INTERACTIVE=yes psiphon_check_gemini 1081 configure
+WIZARD
+    wizard=$!
+    for ((attempt=0; attempt<100; attempt++)); do
+        [[ ! -e $fixture/probe-running ]] || break
+        sleep .02
+    done
+    [[ -e $fixture/probe-running ]]
+    kill -INT -- "-$wizard"
+    flock -w 2 "$fixture/operation.lock" true
+    flock -w 2 "$fixture/gemini-check.lock" true
+    status=0
+    wait "$wizard" || status=$?
+    [[ $status == 130 ]]
+)
 rm -f -- "$_psiphon_environment"
 
 cat > "$fixture/upstream.sh" <<'SCRIPT'
