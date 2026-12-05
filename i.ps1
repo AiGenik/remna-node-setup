@@ -95,7 +95,7 @@ function Invoke-RemnaClientInstall {
             throw 'Контрольная сумма SHA-256 для remna-ssh.ps1 не совпала.'
         }
 
-        foreach ($name in @('remna-ssh.ps1', 'remna-ssh.cmd', 'rns.cmd')) {
+        foreach ($name in @('remna-ssh.ps1', 'remna-ssh.cmd')) {
             $targetPath = Join-Path $binDir $name
             if (Test-Path -LiteralPath $targetPath -PathType Container) {
                 throw "Каталог $targetPath занимает место файла помощника."
@@ -118,10 +118,27 @@ function Invoke-RemnaClientInstall {
         ) -join "`r`n"
         $shimBody += "`r`n"
 
-        foreach ($shimName in @('remna-ssh.cmd', 'rns.cmd')) {
-            $shimTmp = Join-Path $stage $shimName
-            [System.IO.File]::WriteAllText($shimTmp, $shimBody, [System.Text.Encoding]::ASCII)
-            Move-Item -LiteralPath $shimTmp -Destination (Join-Path $binDir $shimName) -Force
+        $cmdPath = Join-Path $binDir 'remna-ssh.cmd'
+        $shimTmp = Join-Path $stage 'remna-ssh.cmd'
+        [System.IO.File]::WriteAllText($shimTmp, $shimBody, [System.Text.Encoding]::ASCII)
+        Move-Item -LiteralPath $shimTmp -Destination $cmdPath -Force
+
+        $aliasPath = Join-Path $binDir 'rns.cmd'
+        $aliasTmp = Join-Path $stage 'rns.cmd'
+        [System.IO.File]::WriteAllText($aliasTmp, $shimBody, [System.Text.Encoding]::ASCII)
+        try {
+            # File.Move with two arguments never replaces the existing destination.
+            [System.IO.File]::Move($aliasTmp, $aliasPath)
+            $aliasReady = $true
+        } catch {
+            $item = Get-Item -LiteralPath $aliasPath -Force -ErrorAction SilentlyContinue
+            if ($null -eq $item) { throw }
+            $aliasReady = $false
+            if ($item -is [System.IO.FileInfo] -and
+                ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0 -and
+                $item.Length -eq $shimBody.Length) {
+                try { $aliasReady = [System.IO.File]::ReadAllText($aliasPath) -ceq $shimBody } catch {}
+            }
         }
 
         if ($env:REMNA_CLIENT_NO_PATH -ne '1') {
@@ -159,8 +176,11 @@ function Invoke-RemnaClientInstall {
             }
         }
 
-        $cmdPath = Join-Path $binDir 'remna-ssh.cmd'
-        [Console]::Out.WriteLine(("Помощник установлен. Команда запуска: {0} (коротко: rns)" -f $cmdPath))
+        if ($aliasReady) {
+            [Console]::Out.WriteLine(("Помощник установлен. Команда запуска: {0} (коротко: rns)" -f $cmdPath))
+        } else {
+            [Console]::Out.WriteLine(("Существующий {0} сохранён. Команда запуска: {1}" -f $aliasPath, $cmdPath))
+        }
 
         if (-not $clientOnly -and $env:REMNA_CLIENT_ONLY -ne '1') {
             $psExe = $null

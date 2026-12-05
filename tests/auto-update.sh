@@ -66,6 +66,12 @@ grep -Fxq 'StandardOutput=journal' "$service"
 auto_update_configure enable
 [[ $(grep -c '^enable ' "$fixture/systemctl.log") == 1 ]]
 
+# An active timer can retain a broken service body copied from an older setup.
+sed -i 's|^ExecStart=.*|ExecStart=/missing/old-command|' "$service"
+auto_update_configure enable
+grep -Fxq "ExecStart=$AUTO_UPDATE_COMMAND __auto-update" "$service"
+[[ $(grep -c '^enable ' "$fixture/systemctl.log") == 1 ]]
+
 auto_update_configure <<< ''
 auto_update_enabled
 auto_update_configure <<< y
@@ -93,6 +99,7 @@ if auto_update_configure enable; then exit 1; fi
 [[ ! -e $timer && ! -e $marker ]]
 MOCK_FOREIGN_FRAGMENT=
 printf '%s\n' 'unknown marker' > "$marker"
+if UI_INTERACTIVE=no auto_update_configure; then exit 1; fi
 if auto_update_configure enable || auto_update_configure disable; then exit 1; fi
 [[ $(< "$marker") == 'unknown marker' && ! -e $fixture/timer-enabled ]]
 

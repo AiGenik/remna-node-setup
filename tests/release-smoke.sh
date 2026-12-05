@@ -57,6 +57,11 @@ cp -- "$PROJECT_DIR/remna-ssh" "$fixture/remna-ssh"
 release_install_client "$fixture/client/bin"
 cmp -s "$PROJECT_DIR/remna-ssh" "$fixture/client/bin/remna-ssh"
 [[ -x "$fixture/client/bin/remna-ssh" ]]
+[[ "$fixture/client/bin/rns" -ef "$fixture/client/bin/remna-ssh" ]]
+rm -- "$fixture/client/bin/rns"
+printf 'manual command\n' > "$fixture/client/bin/rns"
+release_install_client "$fixture/client/bin" | grep -Fq 'Имя'
+[[ $(< "$fixture/client/bin/rns") == 'manual command' ]]
 printf 'повреждение\n' >> "$fixture/remna-ssh"
 if release_install_client "$fixture/client/bin" >/dev/null 2>&1; then
     printf 'Повреждённый помощник принят.\n' >&2
@@ -64,24 +69,78 @@ if release_install_client "$fixture/client/bin" >/dev/null 2>&1; then
 fi
 cmp -s "$PROJECT_DIR/remna-ssh" "$fixture/client/bin/remna-ssh"
 
+# Run the published shell bootstrap with redirected stdin and no controlling
+# terminal. Its temporary installer must be removed after the child returns.
+mkdir "$fixture/mocks" "$fixture/home" "$fixture/downloads"
+cat > "$fixture/mocks/curl" <<'STUB'
+#!/usr/bin/env bash
+cat > "${!#}" <<'INSTALLER'
+[[ $1 == --client ]] || exit 1
+mkdir -p "$HOME/.local/bin"
+printf '%s\n' '#!/usr/bin/env bash' '[[ $* == "--client root@test-vps" ]]' > "$HOME/.local/bin/remna-ssh"
+chmod 0755 "$HOME/.local/bin/remna-ssh"
+INSTALLER
+STUB
+chmod 0755 "$fixture/mocks/curl"
+env HOME="$fixture/home" TMPDIR="$fixture/downloads" PATH="$fixture/mocks:$PATH" \
+    setsid --wait bash "$PROJECT_DIR/i" --client root@test-vps </dev/null
+[[ -z $(ls -A "$fixture/downloads") ]]
+
 release_acquire_lock nowait
 if (exec 9<&-; release_acquire_lock nowait) 2>/dev/null; then
     printf 'Параллельная команда смогла получить блокировку.\n' >&2
     exit 1
 fi
+umask 077
 fixture_payload "$fixture/local" 0.1.0
 stage=$(release_create_stage)
 release_prepare_local "$fixture/local" "$stage"
 release_activate "$stage" "$(<"$stage/version")"
 local_target=$(readlink -- "$RELEASE_ROOT/current")
+[[ $(stat -c %a "$stage") == 700 ]]
+[[ $(stat -c %a "$local_target/remna-node-setup") == 755 ]]
+
+ln -s -- "$RELEASE_ROOT/releases/0.0.9" "$RELEASE_ROOT/previous"
+if release_rollback >/dev/null 2>&1; then exit 1; fi
 
 fixture_archive 0.1.1
 release_update v0.1.1
 remote_target=$(readlink -- "$RELEASE_ROOT/current")
 [[ "$remote_target" == "$RELEASE_ROOT/releases/0.1.1" ]]
+[[ $(stat -c %a "$remote_target/remna-node-setup") == 755 ]]
+[[ $(stat -c %a "$remote_target/lib") == 755 ]]
+[[ $(stat -c %a "$remote_target/versions.json") == 644 ]]
+# Already installed releases from an older update can have the same digest but
+# private file modes. Fix them even when the version already matches.
+chmod 700 "$remote_target/remna-node-setup" "$remote_target/lib"
+chmod 600 "$remote_target/versions.json"
 release_update
+[[ $(stat -c %a "$remote_target/remna-node-setup") == 755 ]]
+[[ $(stat -c %a "$remote_target/lib") == 755 ]]
+[[ $(stat -c %a "$remote_target/versions.json") == 644 ]]
 [[ "$(readlink -- "$RELEASE_ROOT/previous")" == "$local_target" ]]
 
+# A relative, manually created link to the same manager is a valid entry point.
+ln -sfn "opt/current/remna-node-setup" "$RELEASE_COMMAND"
+ln -sfn "releases/0.1.1" "$RELEASE_ROOT/current"
+release_update
+
+# Reinstall the same verified release even when its manifest is missing. Keep
+# the prior working rollback point and reuse the repaired copy on later runs.
+rm "$remote_target/versions.json"
+release_update
+remote_target=$(readlink -- "$RELEASE_ROOT/current")
+[[ $remote_target == "$RELEASE_ROOT/releases/0.1.1-repair."* ]]
+[[ $(jq -r '.version' "$remote_target/versions.json") == 0.1.1 ]]
+[[ "$(readlink -- "$RELEASE_ROOT/previous")" == "$local_target" ]]
+release_update
+[[ "$(readlink -- "$RELEASE_ROOT/current")" == "$remote_target" ]]
+
+rm -- "$remote_target/.archive-digest"
+release_update
+remote_target=$(readlink -- "$RELEASE_ROOT/current")
+[[ -s $remote_target/.archive-digest ]]
+[[ "$(readlink -- "$RELEASE_ROOT/previous")" == "$local_target" ]]
 fixture_archive 0.1.0
 if release_update >/dev/null 2>&1; then
     printf 'Обновление latest понизило версию.\n' >&2

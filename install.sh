@@ -111,6 +111,12 @@ release_create_stage() {
     mktemp -d "$RELEASE_ROOT/.stage.XXXXXXXX"
 }
 
+release_payload_permissions() {
+    # The command and its bundled libraries are probed before sudo by remna-ssh.
+    # A release contains public sources; the private staging parent stays 0700.
+    chmod -R u=rwX,go=rX -- "$1"
+}
+
 release_validate() {
     local payload=$1 expected=${2:-} version
     if ! [[ -x "$payload/remna-node-setup" && -f "$payload/install.sh" &&
@@ -165,18 +171,28 @@ release_install_client() (
     fi
     chmod 0755 "$stage/remna-ssh" || return 1
     mv -f -- "$stage/remna-ssh" "$directory/remna-ssh" || return 1
-    if [[ ! -d "$directory/rns" ]]; then
-        ln -sf remna-ssh "$directory/rns" 2>/dev/null || :
+    if [[ ! -e "$directory/rns" && ! -L "$directory/rns" ]]; then
+        ln -s remna-ssh "$directory/rns" || return 1
     fi
-    printf 'Помощник установлен. Команда запуска: %s (коротко: rns)\n' "$directory/remna-ssh"
+    if [[ "$directory/rns" -ef "$directory/remna-ssh" ]]; then
+        printf 'Помощник установлен. Команда запуска: %s (коротко: rns)\n' "$directory/remna-ssh"
+    else
+        printf 'Имя %s/rns занято. Помощник установлен как %s/remna-ssh.\n' "$directory" "$directory"
+    fi
 )
 
 release_check_latest_version() {
     local candidate=$1 current version
     current=$(release_get_optional_link "$RELEASE_ROOT/current") || return 1
     [[ -n $current ]] || return 0
-    version=$(jq -er '.version | strings' "$current/versions.json") || return 1
-    release_is_version "$version" || return 1
+    # The installer names each release directory after its version. This still
+    # works if the active copy lost versions.json and needs a verified reinstall.
+    version=${current##*/}
+    version=${version%%-*}
+    if ! release_is_version "$version"; then
+        version=$(jq -er '.version | strings' "$current/versions.json") || return 1
+        release_is_version "$version" || return 1
+    fi
     if dpkg --compare-versions "$candidate" lt "$version"; then
         release_error "В GitHub найдена версия $candidate, а установлена $version. Для возврата используйте rollback tool."
     fi
@@ -229,6 +245,7 @@ release_fetch() {
     fi
     install -d -m 0755 -- "$stage/payload" || return 1
     tar --no-same-owner --no-same-permissions --keep-old-files -xzf "$stage/$RELEASE_ARCHIVE" -C "$stage/payload" || return 1
+    release_payload_permissions "$stage/payload" || return 1
     content=$(release_validate "$stage/payload" "${tag#v}") || return 1
     printf '%s\n' "$digest" > "$stage/payload/.archive-digest" || return 1
     printf '%s\n' "$content" > "$stage/version"
@@ -249,6 +266,7 @@ release_prepare_local() {
         fi
         cp -R -- "${payload_files[@]}" "$stage/payload/"
     ) || return 1
+    release_payload_permissions "$stage/payload" || return 1
     version=$(release_validate "$stage/payload") || return 1
     printf '%s-local.%s\n' "$version" "${stage##*.}" > "$stage/version"
 }
@@ -257,10 +275,15 @@ release_read_link() {
     local link=$1 target id
     [[ -L "$link" ]] || return 1
     target=$(readlink -- "$link") || return 1
+    if [[ $target == releases/* ]]; then target="$RELEASE_ROOT/$target"; fi
     id=${target#"$RELEASE_ROOT/releases/"}
-    if ! [[ "$target" == "$RELEASE_ROOT/releases/"* && "$id" =~ ^[0-9][0-9A-Za-z.-]+$ &&
-            -d "$target" && ! -L "$target" ]]; then
+    if ! [[ "$target" == "$RELEASE_ROOT/releases/"* && "$id" =~ ^[0-9][0-9A-Za-z.-]+$ && ! -L "$target" ]]; then
         release_error "Некорректная ссылка релиза $link."
+        return 1
+    fi
+    if [[ ! -d "$target" ]]; then
+        if [[ ${2-} == optional && ! -e "$target" ]]; then return 0; fi
+        release_error "Каталог релиза $target недоступен."
         return 1
     fi
     printf '%s\n' "$target"
@@ -268,7 +291,7 @@ release_read_link() {
 
 release_get_optional_link() {
     if [[ -e "$1" || -L "$1" ]]; then
-        release_read_link "$1"
+        release_read_link "$1" optional
     fi
 }
 
@@ -286,13 +309,15 @@ release_set_link() (
 
 release_switch() {
     local selected=$1 current="$RELEASE_ROOT/current" previous="$RELEASE_ROOT/previous"
-    local current_target previous_target command_created=no
-    local command_target="$RELEASE_ROOT/current/remna-node-setup"
+    local current_target previous_target next_previous command_created=no
+    local existing_link command_target="$RELEASE_ROOT/current/remna-node-setup"
 
     current_target=$(release_get_optional_link "$current") || return 1
     previous_target=$(release_get_optional_link "$previous") || return 1
     if [[ -e "$RELEASE_COMMAND" || -L "$RELEASE_COMMAND" ]]; then
-        if ! [[ -L "$RELEASE_COMMAND" && "$(readlink -- "$RELEASE_COMMAND")" == "$command_target" ]]; then
+        existing_link=$(readlink -- "$RELEASE_COMMAND") || existing_link=''
+        if [[ $existing_link != /* ]]; then existing_link="$(dirname -- "$RELEASE_COMMAND")/$existing_link"; fi
+        if ! [[ -L "$RELEASE_COMMAND" && "$(realpath -ms -- "$existing_link")" == "$command_target" ]]; then
             release_error "Команда $RELEASE_COMMAND уже занята."
             return 1
         fi
@@ -302,7 +327,9 @@ release_switch() {
     fi
 
     if [[ "$selected" != "$current_target" ]]; then
-        if ! release_set_link "$previous" "$current_target" ||
+        next_previous=${current_target:-$previous_target}
+        if [[ ${2-} == repair ]]; then next_previous=$previous_target; fi
+        if ! release_set_link "$previous" "$next_previous" ||
             ! release_set_link "$current" "$selected" ||
             ! "$RELEASE_COMMAND" --self-test >&2; then
             release_set_link "$current" "$current_target" &&
@@ -320,20 +347,35 @@ release_switch() {
 }
 
 release_activate() {
-    local stage=$1 id=$2 destination
+    local stage=$1 id=$2 destination current mode='' payload="$1/payload"
     destination="$RELEASE_ROOT/releases/$id"
+    current=$(release_get_optional_link "$RELEASE_ROOT/current") || return 1
+    if [[ $current == "$destination-repair."* ]]; then destination=$current; fi
     if [[ -e "$destination" || -L "$destination" ]]; then
         if ! [[ -d "$destination" && ! -L "$destination" &&
-                -f "$destination/.archive-digest" && -f "$stage/payload/.archive-digest" &&
-                "$(<"$destination/.archive-digest")" == "$(<"$stage/payload/.archive-digest")" ]]; then
+                -f "$payload/.archive-digest" && ! -L "$destination/.archive-digest" ]]; then
+            release_error 'Путь выпуска занят сторонним файлом.'
+            return 1
+        fi
+        if [[ -e "$destination/.archive-digest" ]] &&
+            ! [[ -f "$destination/.archive-digest" &&
+                 "$(<"$destination/.archive-digest")" == "$(<"$payload/.archive-digest")" ]]; then
             release_error 'Установленный выпуск с таким тегом отличается от загруженного.'
             return 1
         fi
-        release_validate "$destination" "$id" >/dev/null || return 1
-    else
-        mv -T -- "$stage/payload" "$destination" || return 1
+        if ! diff -qr --no-dereference -- "$payload" "$destination" >/dev/null ||
+           ! release_payload_permissions "$destination" ||
+           ! release_validate "$destination" "$id" >/dev/null; then
+            # The archive has already passed checksum and self-test. Publish a
+            # fresh copy before switching; retain the last usable rollback point.
+            if [[ $current == "$destination" ]]; then mode=repair; fi
+            destination="$RELEASE_ROOT/releases/$id-repair.${stage##*.}"
+        fi
     fi
-    release_switch "$destination" || return 1
+    if [[ ! -d "$destination" ]]; then
+        mv -T -- "$payload" "$destination" || return 1
+    fi
+    release_switch "$destination" "$mode" || return 1
     printf 'Активная версия скрипта %s.\n' "$id"
 }
 

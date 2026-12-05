@@ -104,6 +104,27 @@ _node_docker() { printf '{"noticeType":"Tunnels","data":{"count":1}}\n'; }
 printf 'EGRESS_REGION=bad\n' > "$_psiphon_environment"
 if _psiphon_env_region 2>/dev/null; then exit 1; fi
 
+(
+    printf 'EGRESS_REGION=NL\n' > "$_psiphon_environment"
+    printf '{"region":"CA,NL,DE","port":1081}\n' > "$fixture/psiphon.json"
+    [[ $(_psiphon_settings_region) == 'NL,DE,CA' ]]
+    printf 'BIND=127.0.0.1\n' > "$_psiphon_environment"
+    [[ $(_psiphon_settings_region) == 'CA,NL,DE' ]]
+    printf 'SOCKS_PORT=1081\nEGRESS_REGION=NL\n' > "$_psiphon_environment"
+    test_managed=no
+    _psiphon_existing_install() { return 0; }
+    test_bind_local=yes
+    _psiphon_port_bindings_ok() { [[ $1 == 1081 && $test_bind_local == yes ]]; }
+    _psiphon_socks_ready() { [[ $1 == 1081 ]]; }
+    systemctl() { [[ $* == 'is-active --quiet vps-psiphon.service' ]]; }
+    _psiphon_install() { return 1; }
+    psiphon_select_settings
+    [[ $PSIPHON_REGION == NL && $PSIPHON_PORT == 1081 ]]
+    psiphon_apply_settings "$PSIPHON_REGION" "$PSIPHON_PORT"
+    test_bind_local=no
+    if psiphon_apply_settings NL 1081 >/dev/null 2>&1; then exit 1; fi
+)
+
 curl() {
     case "$*" in
         *'/releases/latest'*)

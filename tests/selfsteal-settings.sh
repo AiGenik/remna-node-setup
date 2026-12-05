@@ -78,4 +78,31 @@ save_config
 load_config
 [[ -z $VPN_PORTS && -z $SSH_PORT && $ENABLE_SECURITY == no && $VPN_PORTS_SAVED == yes ]]
 [[ $(selfsteal_redirect_host) == node.example.com ]]
+(
+    SELFSTEAL_NGINX_CONF_DIR=$CONFIG_DIR/conf.d
+    SELFSTEAL_NGINX_SITES_DIR=$CONFIG_DIR/sites
+    _selfsteal_caddyfile=$CONFIG_DIR/missing-caddyfile
+    _nginx_selfsteal_config=$SELFSTEAL_NGINX_CONF_DIR/remna-node-setup.conf
+    mkdir -p "$SELFSTEAL_NGINX_CONF_DIR"
+    cat > "$_nginx_selfsteal_config" <<'NGINX'
+server {
+    listen 127.0.0.1:8443 ssl;
+    server_name node.example.com;
+}
+NGINX
+    _selfsteal_validate_domain() { :; }
+    _selfsteal_verify_https() { [[ $1 == node.example.com ]]; }
+    systemctl() { [[ $* == 'is-active --quiet nginx.service' ]]; }
+    ss() { printf 'LISTEN 0 4096 %s:8443 0.0.0.0:*\n' "$test_bind"; }
+    nginx_selfsteal_apply() { return 1; }
+    test_bind=127.0.0.1
+    selfsteal_apply
+    selfsteal_verify
+    test_bind=0.0.0.0
+    if selfsteal_preflight >/dev/null 2>&1; then exit 1; fi
+    test_bind=127.0.0.1
+    NODE_DOMAIN=other.example.com
+    if selfsteal_preflight >/dev/null 2>&1; then exit 1; fi
+    grep -q '^server {' "$_nginx_selfsteal_config"
+)
 printf '%s\n' 'Проверены старые настройки, сохранение портов и HTTPS-перенаправление Caddy/Nginx.'

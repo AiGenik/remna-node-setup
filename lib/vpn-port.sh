@@ -95,9 +95,6 @@ _vpn_port_legacy_init() {
     if [[ -n $PANEL_IPS ]] && ! normalize_ips "$PANEL_IPS" >/dev/null 2>&1; then
         PANEL_IPS=
     fi
-    if [[ -z $PANEL_IPS ]]; then
-        NODE_PORT=
-    fi
     if [[ -z $VPN_PORTS ]]; then
         detected=$(security_detect_vpn_ports 2>/dev/null || :)
         rules=$(LC_ALL=C ufw status 2>/dev/null || :)
@@ -204,7 +201,7 @@ vpn_port_apply_finish() {
        _selfsteal_external_detect && [[ $_SELFSTEAL_EXT_SERVER == nginx && $new != 443 ]]; then
         warn "Проверьте порт HTTPS-редиректа в внешнем $_SELFSTEAL_EXT_CONFIG (если нужен $new вместо 443)."
     fi
-    rm -- "$CONFIG_DIR/vpn-port.json"
+    rm -- "$CONFIG_DIR/vpn-port.json" || return
     info "VPN-порт: $new/tcp. Старый $old/tcp $([[ $close == close ]] && printf закрыт || printf сохранён)."
 }
 

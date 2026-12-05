@@ -114,6 +114,17 @@ traffic_guard_prepare "$stage"
 traffic_guard_apply "$stage"
 [[ $(wc -l < "$TG_APPLY_LOG") -eq 1 ]]
 
+(
+    STATE_DIR=$fixture/external
+    mkdir -p "$STATE_DIR"
+    traffic_guard_prepare "$stage"
+    ipset() { [[ $* == 'list -n' ]] && printf 'SCANNERS-BLOCK-V4\n'; }
+    traffic_guard_apply "$stage"
+    [[ ! -e $STATE_DIR/traffic-guard/version && $(wc -l < "$TG_APPLY_LOG") -eq 1 ]]
+    traffic_guard_verify() { return 1; }
+    if traffic_guard_apply "$stage" >/dev/null 2>&1; then exit 1; fi
+    [[ ! -e $STATE_DIR/traffic-guard/version && $(wc -l < "$TG_APPLY_LOG") -eq 1 ]]
+)
 commit=2034567890abcdef1234567890abcdef12345678
 write_list '203.0.113.128/25'
 traffic_guard_prepare "$stage"

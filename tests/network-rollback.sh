@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+PROJECT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 fixture=$(mktemp -d)
 trap 'rm -rf -- "$fixture"' EXIT
 CONFIG_DIR="$fixture/config"
@@ -12,11 +12,13 @@ NODE_SECRET="$CONFIG_DIR/secret"
 mkdir -p -- "$STATE_DIR" "$BACKUP_DIR"
 
 # shellcheck source=lib/common.sh
-source "$project/lib/common.sh"
+source "$PROJECT_DIR/lib/common.sh"
 # shellcheck source=lib/security.sh
-source "$project/lib/security.sh"
+source "$PROJECT_DIR/lib/security.sh"
+# shellcheck source=lib/node.sh
+source "$PROJECT_DIR/lib/node.sh"
 # shellcheck source=lib/transaction.sh
-source "$project/lib/transaction.sh"
+source "$PROJECT_DIR/lib/transaction.sh"
 
 SNAPSHOT_NETWORK=()
 expected_ufw_state=unknown
@@ -58,6 +60,27 @@ unset -f cp
 path_restore "$fixture/restore" "$live"
 [[ $(< "$live/rule") == saved ]]
 
+# v0.1 snapshots had no host.json or VPN migration metadata.
+mkdir -p "$CONFIG_DIR"
+printf 'keep\n' > "$CONFIG_DIR/host.json"
+path_restore "$fixture/restore" "$CONFIG_DIR/host.json"
+[[ $(< "$CONFIG_DIR/host.json") == keep ]]
+
+mkdir "$fixture/new-snapshot"
+path_snapshot "$fixture/new-snapshot" "$live" "$CONFIG_DIR/vpn-port.json"
+touch "$CONFIG_DIR/vpn-port.json"
+path_restore "$fixture/new-snapshot" "$CONFIG_DIR/host.json" "$CONFIG_DIR/vpn-port.json"
+[[ ! -e $CONFIG_DIR/vpn-port.json && -s $CONFIG_DIR/host.json ]]
+rm -rf -- "$fixture/new-snapshot/files$live"
+if path_restore "$fixture/new-snapshot" "$live"; then exit 1; fi
+[[ $(< "$live/rule") == saved ]]
+(
+    path_snapshot() { return 1; }
+    count=$(find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 | wc -l)
+    if capture_snapshot config; then exit 1; fi
+    [[ $(find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 | wc -l) == "$count" ]]
+)
+
 IFS= read -r boot < /proc/sys/kernel/random/boot_id
 printf '%s 1000\n' "$boot" > "$BACKUP_DIR/$id/network-applied"
 printf '%s\n' "$id" > "$PENDING_FILE"
@@ -91,12 +114,26 @@ expected_transport=1001
 confirm_network
 [[ ! -e $PENDING_FILE ]]
 
+# A pre-install v0.1 snapshot can be restored on a host without Docker.
+(
+    old_id=20000101T010000Z-legacy
+    mkdir -p "$BACKUP_DIR/$old_id/files"
+    printf 'node\n' > "$BACKUP_DIR/$old_id/scopes"
+    node_restore_runtime() { [[ $1 == missing ]]; }
+    SNAPSHOT_NODE=("$NODE_DIR/compose.yaml")
+    restore_snapshot "$old_id" node
+)
+
 # Old firewall must wait for the new node listener to stop.
 restore_trace=$fixture/restore-trace
 (
     mkdir -p "$NODE_DIR"
-    touch "$NODE_DIR/compose.yaml"
+    printf 'live\n' > "$NODE_DIR/compose.yaml"
     printf 'stopped\n' > "$BACKUP_DIR/$id/node-runtime"
+    if restore_snapshot "$id" 'node network'; then exit 1; fi
+    [[ $(< "$NODE_DIR/compose.yaml") == live ]]
+    mkdir -p "$BACKUP_DIR/$id/files$NODE_DIR"
+    printf '%s\n' '{"name":"remna-node-setup","services":{"remnanode":{"container_name":"remnanode"}}}' > "$BACKUP_DIR/$id/files$NODE_DIR/compose.yaml"
     # shellcheck disable=SC2317 # Called by restore_snapshot through restore_step.
     node_stop_for_network_restore() { printf 'stop %s\n' "$2" >> "$restore_trace"; }
     path_restore() { printf 'files\n' >> "$restore_trace"; }

@@ -96,9 +96,14 @@ Unit=$AUTO_UPDATE_UNIT.service
 [Install]
 WantedBy=timers.target
 UNIT
-    chmod 0644 "$stage/service" "$stage/timer" &&
-        mv -Tf -- "$stage/service" "$AUTO_UPDATE_UNIT_DIR/$AUTO_UPDATE_UNIT.service" &&
-        mv -Tf -- "$stage/timer" "$AUTO_UPDATE_UNIT_DIR/$AUTO_UPDATE_UNIT.timer"
+    chmod 0644 "$stage/service" "$stage/timer" || return
+    local suffix path
+    for suffix in service timer; do
+        path="$AUTO_UPDATE_UNIT_DIR/$AUTO_UPDATE_UNIT.$suffix"
+        if ! cmp -s -- "$stage/$suffix" "$path"; then
+            mv -Tf -- "$stage/$suffix" "$path" || return
+        fi
+    done
 )
 
 _auto_update_record_consent() (
@@ -118,11 +123,13 @@ _auto_update_enable() {
         return 1
     fi
     _auto_update_unit_slot "$AUTO_UPDATE_UNIT.service" && _auto_update_unit_slot "$AUTO_UPDATE_UNIT.timer" || return
+    # Reconcile owned units on reinstallation, including edits and an interrupted
+    # daemon-reload. An already active timer retains its schedule.
+    _auto_update_write_units && systemctl daemon-reload || return
     if auto_update_enabled && systemctl is-active --quiet "$AUTO_UPDATE_UNIT.timer"; then
         auto_update_status
         return
     fi
-    _auto_update_write_units && systemctl daemon-reload || return
     if ! systemctl enable --now "$AUTO_UPDATE_UNIT.timer" ||
        ! systemctl is-active --quiet "$AUTO_UPDATE_UNIT.timer" ||
        ! _auto_update_record_consent; then
@@ -159,8 +166,8 @@ auto_update_configure() {
         disable) _auto_update_disable ;;
         status) auto_update_status ;;
         '')
+            if [[ ${UI_INTERACTIVE:-no} != yes ]]; then auto_update_status; return; fi
             auto_update_status || :
-            if [[ ${UI_INTERACTIVE:-no} != yes ]]; then return 0; fi
             if _auto_update_opted_in; then
                 answer=$(yes_no 'Выключить автообновления?' n) || return
                 if [[ $answer == yes ]]; then _auto_update_disable; fi

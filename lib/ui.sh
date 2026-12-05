@@ -586,14 +586,12 @@ ui_restart_menu() {
             exec "$RELEASE_COMMAND" __ssh-menu "$SSH_MENU_TICKET" - "$SSH_PANEL_PROBE_HOST"
         fi
         info 'Для автоматической проверки с панели нужен Remna Node Setup 1.1 или новее.'
-        return 0
     fi
     if [[ -n ${SSH_MENU_TICKET:-} ]]; then
         if "$RELEASE_COMMAND" --supports-ssh-menu >/dev/null 2>&1; then
             exec "$RELEASE_COMMAND" __ssh-menu "$SSH_MENU_TICKET"
         fi
-        info 'Выбранный выпуск открывается обычной командой sudo remna-node-setup.'
-        return 0
+        info 'Открываю меню старого выпуска. Сетевые изменения подтверждаются отдельным SSH-сеансом.'
     fi
     exec "$RELEASE_COMMAND"
 }

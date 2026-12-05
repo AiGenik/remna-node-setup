@@ -9,9 +9,10 @@ _node_docker() {
 }
 
 _node_owned_config() {
-    [[ -f $NODE_DIR/compose.yaml && ! -L $NODE_DIR/compose.yaml ]] &&
+    local file=${1:-$NODE_DIR/compose.yaml}
+    [[ -f $file && ! -L $file ]] &&
         jq -e --arg name "$_node_project" '.name == $name and .services.remnanode.container_name == "remnanode"' \
-            "$NODE_DIR/compose.yaml" >/dev/null 2>&1
+            "$file" >/dev/null 2>&1
 }
 
 _node_owns_listeners() {
@@ -41,7 +42,7 @@ _node_owns_listeners() {
 
 node_preflight() {
     local current_port owner listeners
-    if [[ -e /opt/remnanode || -L /opt/remnanode ]]; then
+    if ! _node_owned_config && _node_compose_paths >/dev/null; then
         fail "Найдена сторонняя нода в /opt/remnanode. См. раздел о существующей ноде в документации."
         return 1
     fi
@@ -51,15 +52,15 @@ node_preflight() {
     fi
     current_port=""
     if [[ -e $NODE_DIR/compose.yaml || -L $NODE_DIR/compose.yaml ]]; then
-        _node_owned_config || { fail "В $NODE_DIR найдена сторонняя конфигурация Compose."; return 1; }
+        _node_owned_config "$NODE_DIR/compose.yaml" || { fail "В $NODE_DIR найдена сторонняя конфигурация Compose."; return 1; }
         current_port=$(jq -er '.services.remnanode.environment.NODE_PORT' "$NODE_DIR/compose.yaml") || return 1
     elif [[ -d $NODE_DIR ]] && [[ -n $(find "$NODE_DIR" -mindepth 1 -maxdepth 1 -print -quit) ]]; then
         fail "Каталог $NODE_DIR занят. См. раздел о существующей ноде в документации."
         return 1
     fi
     if command -v docker >/dev/null; then
-        if ! _node_docker info >/dev/null 2>&1 || ! _node_docker compose version >/dev/null 2>&1; then
-            fail "Docker уже установлен. Для продолжения нужен работающий локальный Docker Engine с плагином Compose."
+        if ! _node_docker info >/dev/null 2>&1; then
+            fail "Docker уже установлен. Для продолжения нужен работающий локальный Docker Engine."
             return 1
         fi
         owner=$(_node_docker container inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' remnanode 2>/dev/null) || owner=""
@@ -81,11 +82,23 @@ node_preflight() {
 node_prepare_docker() {
     local architecture key_dir fingerprint package status platform distro suite
     if command -v docker >/dev/null; then
-        if _node_docker info >/dev/null 2>&1 && _node_docker compose version >/dev/null 2>&1; then
-            return 0
+        _node_docker info >/dev/null 2>&1 || { fail "Запустите локальный Docker Engine."; return 1; }
+        if _node_docker compose version >/dev/null 2>&1; then return 0; fi
+        if [[ -n $(apt_installed_version docker-ce-cli) ]]; then
+            package=docker-compose-plugin
+        elif [[ -n $(apt_installed_version docker.io) || -n $(apt_installed_version docker-cli) ]]; then
+            platform=$(release_host_platform /etc/os-release) || return
+            case "$platform" in
+                "ubuntu noble") package=docker-compose-v2 ;;
+                "debian trixie") package=docker-compose ;;
+                *) fail "Для установленного Docker нужен плагин Compose v2."; return 1 ;;
+            esac
+        else
+            fail "Для установленного Docker нужен плагин Compose v2."
+            return 1
         fi
-        fail "Запустите локальный Docker Engine и проверьте docker compose version."
-        return 1
+        apt_install_current "$package" && _node_docker compose version >/dev/null
+        return
     fi
     architecture=$(dpkg --print-architecture) || return 1
     case $architecture in
@@ -157,6 +170,17 @@ _node_compose() (
 _node_render_compose() {
     local image=$1 stage
     stage=$(mktemp "$NODE_DIR/.compose.XXXXXX") || return 1
+    if _node_owned_config; then
+        if ! jq --arg image "$image" --arg port "$NODE_PORT" '
+            .services.remnanode.image = $image |
+            .services.remnanode.environment.NODE_PORT = $port |
+            .services.remnanode.environment.SECRET_KEY = "${REMNA_NODE_SECRET:?missing node secret}"
+        ' "$NODE_DIR/compose.yaml" > "$stage" || ! mv -f -- "$stage" "$NODE_DIR/compose.yaml"; then
+            rm -f -- "$stage"
+            return 1
+        fi
+        return 0
+    fi
     if ! jq -n --arg name "$_node_project" --arg image "$image" --arg port "$NODE_PORT" '{
         name: $name,
         services: {
@@ -319,7 +343,7 @@ node_apply() {
     install -d -m 0700 "$NODE_DIR" || return 1
     _node_render_compose "$image" || return 1
     _node_compose config --quiet || return 1
-    _node_compose up --detach --pull never --no-build remnanode || return 1
+    _node_compose up --detach --no-deps --pull never --no-build remnanode || return 1
     _node_wait_ready || return 1
     info "Служебный порт ноды $NODE_PORT слушает. Проверьте подключение в панели Remnawave."
 }
@@ -356,9 +380,12 @@ node_stop_for_network_restore() {
 node_restore_runtime() {
     local state=${1:-running} owner image
     if ! command -v docker >/dev/null; then
+        [[ $state == missing ]] || { fail 'Для восстановления контейнера нужен Docker.'; return 1; }
         return 0
     fi
-    if [[ $state != missing ]] && _node_owned_config; then
+    if [[ $state != missing ]]; then
+        [[ $state == running || $state == stopped ]] || { fail "Неизвестное состояние контейнера: $state."; return 1; }
+        _node_owned_config || { fail 'В снимке не найден управляемый Compose ноды.'; return 1; }
         image=$(jq -er '.services.remnanode.image' "$NODE_DIR/compose.yaml") || return 1
         _node_pinned_image_version "$image" >/dev/null ||
             { fail 'В снимке отсутствует закреплённый образ Remnawave Node.'; return 1; }
@@ -368,7 +395,7 @@ node_restore_runtime() {
             _node_compose create --pull never --no-build remnanode
             return
         fi
-        _node_compose up --detach --pull never --no-build remnanode || return 1
+        _node_compose up --detach --no-deps --pull never --no-build remnanode || return 1
         _node_wait_ready || return 1
         return 0
     fi
@@ -384,8 +411,8 @@ node_restore_runtime() {
 
 _node_compose_paths() {
     local candidate
-    for candidate in /opt/remnanode/docker-compose.yml /opt/remnanode/docker-compose.yaml \
-        /opt/remnanode/compose.yaml /opt/remnanode/compose.yml; do
+    for candidate in /opt/remnanode/compose.yaml /opt/remnanode/compose.yml \
+        /opt/remnanode/docker-compose.yml /opt/remnanode/docker-compose.yaml; do
         if [[ -f $candidate && ! -L $candidate ]]; then
             printf '%s\n' "$candidate"
             return 0
@@ -407,6 +434,42 @@ text = path.read_text(encoding="utf-8", errors="replace")
 image = ""
 port = ""
 
+# Only inspect the Remnawave service. Other services can declare their own
+# NODE_PORT, image, and host mappings in the same project.
+service_blocks = []
+in_services = False
+service_indent = None
+current = []
+name = ""
+for line in text.splitlines():
+    if not line.strip() or line.lstrip().startswith("#"):
+        continue
+    indent = len(line) - len(line.lstrip(" "))
+    if indent == 0:
+        if current:
+            service_blocks.append((name, "\n".join(current)))
+        current = []
+        service_indent = None
+        in_services = bool(re.fullmatch(r"services:\s*(?:#.*)?", line))
+        continue
+    if not in_services:
+        continue
+    if service_indent is None:
+        service_indent = indent
+    if indent == service_indent:
+        if current:
+            service_blocks.append((name, "\n".join(current)))
+        current = []
+        name = line.strip().split(":", 1)[0].strip("'\"")
+    elif indent > service_indent:
+        current.append(line)
+if current:
+    service_blocks.append((name, "\n".join(current)))
+text = next((body for name, body in service_blocks
+             if name == "remnanode" or re.search(
+                 r"""(?m)^\s*container_name:\s*['"]?remnanode['"]?\s*(?:#.*)?$""", body)), "")
+if not text:
+    sys.exit(1)
 m_img = re.search(r"(?m)^[ \t]*image:[ \t]*['\"]?([^\s'\"#]+)", text)
 if m_img:
     image = m_img.group(1).strip()
@@ -448,7 +511,10 @@ _node_external_inspect() {
         if [[ -n $meta ]]; then
             local line
             line=${meta%%$'\n'*}
-            IFS=$'\t' read -r status cfg_files image <<< "$line"
+            status=${line%%$'\t'*}
+            line=${line#*$'\t'}
+            cfg_files=${line%%$'\t'*}
+            image=${line#*$'\t'}
             port=$(awk -F= '$1 == "NODE_PORT" {print $2; exit}' <<< "$meta") || port=
             if [[ -n $image ]]; then
                 _NODE_EXT_VERSION=$(_node_pinned_image_version "$image" 2>/dev/null || :)
@@ -476,7 +542,8 @@ _node_external_inspect() {
         _NODE_EXT_DIR=${_NODE_EXT_COMPOSE%/*}
         if [[ -z $image || -z $port ]]; then
             parsed=$(_node_external_compose_parse "$_NODE_EXT_COMPOSE" 2>/dev/null || :)
-            IFS=$'\t' read -r parsed_img parsed_port <<< "$parsed"
+            parsed_img=${parsed%%$'\t'*}
+            parsed_port=${parsed#*$'\t'}
             [[ -n $image ]] || image=$parsed_img
             [[ -n $port ]] || port=$parsed_port
         fi
@@ -493,7 +560,7 @@ _node_external_inspect() {
     _NODE_EXT_STATUS=$status
     _NODE_EXT_IMAGE=$image
     _NODE_EXT_PORT=$port
-    [[ -n $status || -n $_NODE_EXT_COMPOSE || -e /opt/remnanode ]]
+    [[ -n $status || -n $_NODE_EXT_COMPOSE ]]
 }
 
 node_external_verify() {
@@ -503,6 +570,176 @@ node_external_verify() {
     listeners=$(ss -H -ltnp "sport = :$_NODE_EXT_PORT" 2>/dev/null) || return 1
     _node_owns_listeners "$listeners"
 }
+
+# Only operate on the original project selected by Docker's labels. Compose
+# loads .env from the working directory and resolves relative paths against it.
+_node_trusted_project_path() {
+    local path=$1 mode
+    [[ $path == /* && $(realpath -e -- "$path") == "$path" ]] || return 1
+    while [[ $path != / ]]; do
+        mode=$(stat -c '%u %a' -- "$path") || return
+        [[ ${mode%% *} == 0 ]] && (( (8#${mode#* } & 022) == 0 )) || return 1
+        path=${path%/*}
+        [[ -n $path ]] || break
+    done
+}
+
+_node_external_wait() {
+    local expected=$1 attempt
+    for ((attempt=0; attempt<25; attempt++)); do
+        if [[ $(_node_docker container inspect --format '{{.Image}}' remnanode 2>/dev/null) == "$expected" ]] &&
+            node_external_verify; then return 0; fi
+        sleep 1
+    done
+    fail 'Контейнер не открыл служебный порт после запуска.'
+}
+
+node_external_update() (
+    local mode=$1 dir file files project service model image target old_id='' old_ref='' previous=''
+    local original_id='' current_id='' env_files=''
+    local rollback_file=$STATE_DIR/external-node-rollback.json
+    local -a compose=(compose) paths=() env_paths=() start=(up --detach --no-deps --no-build --pull never)
+    _node_external_inspect || return 1
+    if [[ -z $_NODE_EXT_COMPOSE ]]; then
+        fail 'У контейнера remnanode отсутствует доступный исходный Compose. Проверьте способ его запуска.'
+        return 1
+    fi
+    node_prepare_docker || return 1
+    if [[ -n $_NODE_EXT_STATUS ]]; then
+        previous=$_NODE_EXT_STATUS
+        case "$previous" in
+            running|exited|created) ;;
+            *) fail "Отложите обновление ноды в состоянии $previous."; return 1 ;;
+        esac
+        local labels
+        labels=$(_node_docker container inspect --format '{{json .Config.Labels}}' remnanode) || return
+        if ! project=$(jq -er '."com.docker.compose.project" | strings | select(test("^[a-z0-9][a-z0-9_-]*$"))' <<< "$labels") ||
+            ! service=$(jq -er '."com.docker.compose.service" | strings | select(test("^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"))' <<< "$labels") ||
+            ! dir=$(jq -er '."com.docker.compose.project.working_dir" | strings' <<< "$labels") ||
+            ! files=$(jq -er '."com.docker.compose.project.config_files" | strings' <<< "$labels"); then
+            fail 'Не удалось определить исходный проект Compose по меткам remnanode.'
+            return 1
+        fi
+        [[ $project != "$_node_project" ]] || { fail "Восстановите файл $NODE_DIR/compose.yaml из снимка."; return 1; }
+        env_files=$(jq -er '."com.docker.compose.project.environment_file" // "" | strings' <<< "$labels") || return
+        compose+=(--project-name "$project")
+        IFS=, read -ra paths <<< "$files"
+        original_id=$(_node_docker container inspect --format '{{.Id}}' remnanode) || return
+        old_id=$(_node_docker container inspect --format '{{.Image}}' remnanode) || return
+        old_ref=$(_node_docker image inspect --format '{{json .RepoDigests}}' "$old_id" |
+            jq -er 'map(select(test("^(docker\\.io/)?remnawave/node@sha256:[a-f0-9]{64}$"))) | first // empty') ||
+            { fail 'У текущего образа нет сохранённого digest remnawave/node для отката.'; return 1; }
+    else
+        dir=$_NODE_EXT_DIR
+        paths=("$_NODE_EXT_COMPOSE")
+    fi
+    if ! _node_trusted_project_path "$dir" || ! cd -- "$dir"; then
+        fail 'Для обслуживания нужен каталог Compose под управлением root.'
+        return 1
+    fi
+    if [[ -n $env_files ]]; then
+        IFS=, read -ra env_paths <<< "$env_files"
+        for file in "${env_paths[@]}"; do
+            if [[ ! -f $file ]] || ! _node_trusted_project_path "$file"; then
+                fail "Проверьте расположение, владельца и права файла окружения $file."
+                return 1
+            fi
+            compose+=(--env-file "$file")
+        done
+    elif [[ -e .env || -L .env ]]; then
+        _node_trusted_project_path "$dir/.env" || { fail 'Проверьте владельца и права .env.'; return 1; }
+    fi
+    compose+=(--project-directory "$dir")
+    [[ ${#paths[@]} -gt 0 && ${paths[0]} != "$rollback_file" ]] ||
+        { fail 'Не найдены исходные файлы Compose.'; return 1; }
+    for file in "${paths[@]}"; do
+        [[ $file != "$rollback_file" ]] || continue
+        if [[ ! -f $file ]] || ! _node_trusted_project_path "$file"; then
+            fail "Исходный Compose недоступен или имеет небезопасные права: $file."
+            return 1
+        fi
+        compose+=(-f "$file")
+    done
+    # Keep secrets in the pipe. Store only the resolved service name and image.
+    model=$(_node_docker "${compose[@]}" config --format json |
+        jq -er --arg service "${service:-}" --arg existing "$previous" --slurpfile runtime <(
+            if [[ -n $previous ]]; then
+                _node_docker container inspect --format '{{json .Config.Env}}' remnanode
+            else
+                printf '[]\n'
+            fi
+        ) '[.services | to_entries[] | select(
+           (.key | test("^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")) and
+           ($service == "" or .key == $service) and .value.container_name == "remnanode" and
+           .value.network_mode == "host" and .value.build == null and
+           (.value.environment.NODE_PORT | strings | test("^[1-9][0-9]{0,4}$")) and
+           (.value.environment.SECRET_KEY | strings | length > 0) and
+           ($existing == "" or
+             (.value.environment as $env | $runtime[0] |
+               index("NODE_PORT=" + $env.NODE_PORT) != null and index("SECRET_KEY=" + $env.SECRET_KEY) != null)) and
+           (.value.image | strings | test("^(docker\\.io/)?remnawave/node([:@]|$)")))]
+           | select(length == 1) | .[0] | [.key,.value.image,.value.environment.NODE_PORT] | @tsv') ||
+        { fail 'Исходный Compose должен задавать remnanode с образом remnawave/node, сетью host и теми же NODE_PORT и SECRET_KEY, что у контейнера.'; return 1; }
+    local port
+    IFS=$'\t' read -r service image port <<< "$model"
+    valid_port "$port" || { fail 'Некорректный NODE_PORT в Compose.'; return 1; }
+    _node_docker "${compose[@]}" pull "$service" || return
+    target=$(_node_docker image inspect --format '{{.Id}}' "$image") || return
+    [[ $target =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+    current_id=$(_node_docker container inspect --format '{{.Id}}' remnanode 2>/dev/null) || current_id=''
+    [[ $original_id == "$current_id" ]] || { fail 'Контейнер изменился во время загрузки образа. Повторите операцию.'; return 1; }
+    if [[ $mode != reinstall && $previous != running && -n $previous ]]; then
+        if [[ $target != "$old_id" ]]; then
+            start=(up --no-start --no-deps --no-build --pull never)
+        else
+            info "Остановленная внешняя нода уже использует актуальный образ для $image."
+            return 0
+        fi
+    fi
+    if [[ $mode != reinstall && $target == "$old_id" && $previous == running ]] && node_external_verify; then
+        info "Внешняя нода уже использует актуальный образ для $image."
+        return 0
+    fi
+    if [[ -n $old_ref ]]; then
+        _node_ensure_image_cached "$old_ref" || return 1
+        [[ $(_node_docker image inspect --format '{{.Id}}' "$old_ref") == "$old_id" ]] ||
+            { fail 'Локальный образ для отката не совпадает с текущим контейнером.'; return 1; }
+        local tmp
+        tmp=$(mktemp "$STATE_DIR/.rollback-image.XXXXXX") || return
+        if ! jq -n --arg svc "$service" --arg img "$old_ref" '{services:{($svc):{image:$img}}}' > "$tmp" ||
+            ! mv -f -- "$tmp" "$rollback_file"; then rm -f -- "$tmp"; return 1; fi
+    fi
+
+    # shellcheck disable=SC2317 # Called by the EXIT trap only on failure.
+    _node_external_rollback() {
+        if [[ -z $old_ref ]]; then
+            _node_docker "${compose[@]}" rm --stop --force "$service" || warn 'Не удалось убрать новый контейнер после сбоя.'
+        elif [[ $previous == running ]]; then
+            if _node_docker "${compose[@]}" -f "$rollback_file" "${start[@]}" "$service" && _node_external_wait "$old_id"; then
+                warn 'Восстановлен предыдущий образ внешней ноды.'
+            else
+                warn "Проверьте контейнер. Файл предыдущего образа сохранён: $rollback_file."
+            fi
+        elif ! _node_docker "${compose[@]}" -f "$rollback_file" up --no-start --no-deps --no-build --pull never --force-recreate "$service" ||
+            [[ $(_node_docker container inspect --format '{{.Image}} {{.State.Running}}' remnanode) != "$old_id false" ]]; then
+            warn "Не удалось восстановить остановленный контейнер. Файл предыдущего образа: $rollback_file."
+        fi
+    }
+    trap '_node_external_rollback' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    if [[ $mode == reinstall ]]; then start+=(--force-recreate); fi
+    _node_docker "${compose[@]}" "${start[@]}" "$service" || return 1
+    if [[ ${start[1]} == --no-start ]]; then
+        [[ $(_node_docker container inspect --format '{{.Image}} {{.State.Running}}' remnanode) == "$target false" ]] || return 1
+        info "Образ обновлён до $image. Внешняя нода остановлена."
+    else
+        _node_external_wait "$target" || return 1
+        info "Внешняя нода работает на образе $image, порт $port/tcp."
+    fi
+    trap - EXIT INT TERM
+    rm -f -- "$rollback_file"
+)
 
 node_any_verify() {
     if _node_owned_config; then
@@ -544,10 +781,11 @@ _node_filter_secret_stream() {
     python3 -uc '
 import sys
 
-secret = sys.argv[1]
+with open(3, encoding="utf-8") as secret_fd:
+    secret = secret_fd.read().rstrip("\n")
 for line in sys.stdin:
     sys.stdout.write(line.replace(secret, "[скрыто]") if secret else line)
-' "$secret"
+' 3<<< "$secret"
 }
 
 node_logs() {
@@ -570,7 +808,8 @@ node_logs() {
     if command -v docker >/dev/null 2>&1 && _node_docker container inspect remnanode >/dev/null 2>&1; then
         local ext_secret=''
         ext_secret=$(_node_docker container inspect --format '{{range .Config.Env}}{{println .}}{{end}}' remnanode 2>/dev/null |
-            awk -F= '$1 == "SECRET_KEY" { sub(/^[^=]*=/, ""); print; exit }') || ext_secret=''
+            awk -F= '$1 == "SECRET_KEY" { sub(/^[^=]*=/, ""); print }') || return 1
+        [[ -n $ext_secret ]] || { fail 'Не удалось прочитать ключ для маскирования логов ноды.'; return 1; }
         _node_docker logs --tail "$lines" remnanode 2>&1 |
             _node_filter_secret_stream "$ext_secret"
         return

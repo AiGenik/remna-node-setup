@@ -59,6 +59,7 @@ _psiphon_region() {
         printf '\n'
         return 0
     fi
+    [[ $raw != *, && $raw != *$'\n'* ]] || { fail 'Проверьте список регионов Psiphon.'; return 1; }
     IFS=',' read -ra items <<< "$raw"
     for part in "${items[@]}"; do
         part=${part//[[:space:]]/}
@@ -77,6 +78,8 @@ _psiphon_default_port() {
         listeners=$(ss -H -ltn "sport = :$port") || return 1
         if [[ -z $listeners ]]; then printf '%s\n' "$port"; return 0; fi
     done
+    warn 'Порты с 1080 по 1090 заняты. Укажите другой свободный TCP-порт.'
+    printf '\n'
 }
 
 _psiphon_input_port() {
@@ -144,9 +147,33 @@ PY
 _psiphon_env_region() {
     local region
     [[ -f $_psiphon_environment && ! -L $_psiphon_environment ]] || return 1
-    region=$(awk -F= '/^EGRESS_REGION=/{print $2; exit}' "$_psiphon_environment") || return 1
+    region=$(awk -F= '/^EGRESS_REGION=/{print $2; found=1; exit} END {exit !found}' "$_psiphon_environment") || return 1
     [[ $region =~ ^(|[A-Z]{2})$ ]] || return 1
     printf '%s\n' "$region"
+}
+
+_psiphon_settings_region() {
+    local saved current
+    saved=$(jq -er '.region' "$(_psiphon_marker)") || return 1
+    current=$(_psiphon_env_region 2>/dev/null) || { printf '%s\n' "$saved"; return; }
+    if [[ $saved == *,* ]]; then
+        # The watchdog rotates the active country. Preserve the configured
+        # cycle, starting at its current position during a reinstall.
+        if [[ ,$saved, == *,"${current}",* && ${saved%%,*} != "$current" ]]; then
+            saved="$current${saved#*,"$current"},${saved%%,"$current"*}"
+        fi
+        printf '%s\n' "$saved"
+    else
+        printf '%s\n' "$current"
+    fi
+}
+
+_psiphon_external_endpoint() {
+    local port=$1
+    [[ -f $_psiphon_environment && ! -L $_psiphon_environment ]] &&
+        [[ $(_psiphon_env_port) == "$port" ]] &&
+        systemctl is-active --quiet "$_psiphon_service" &&
+        _psiphon_port_bindings_ok "$port" && _psiphon_socks_ready "$port"
 }
 
 _psiphon_verify() {
@@ -456,11 +483,17 @@ _psiphon_install() (
 psiphon_select_settings() {
     local region='' port=1080
     if psiphon_is_managed; then
-        region=$(_psiphon_env_region 2>/dev/null) || region=$(jq -r '.region' "$(_psiphon_marker)") || return 1
+        region=$(_psiphon_settings_region) || return 1
         port=$(jq -r '.port' "$(_psiphon_marker)") || return 1
     elif _psiphon_existing_install; then
-        fail 'Обнаружен сторонний vps-psiphon. Используйте его существующий интерфейс.'
-        return 1
+        PSIPHON_PORT=$(_psiphon_env_port) || return 1
+        if ! _psiphon_external_endpoint "$PSIPHON_PORT"; then
+            fail 'Для существующего Psiphon нужен действующий SOCKS5, опубликованный только на 127.0.0.1 без HTTP-порта.'
+            return 1
+        fi
+        PSIPHON_REGION=$(_psiphon_env_region) || return 1
+        info "Будет использован действующий внешний Psiphon на 127.0.0.1:$PSIPHON_PORT."
+        return 0
     elif command -v ss >/dev/null; then
         port=$(_psiphon_default_port) || return 1
     fi
@@ -470,12 +503,17 @@ psiphon_select_settings() {
 }
 
 psiphon_apply_settings() {
-    local region=$1 port=$2
-    if psiphon_is_managed && jq -e --arg region "$region" --argjson port "$port" \
-        --arg commit "$PSIPHON_UPSTREAM_COMMIT" --arg image "$PSIPHON_IMAGE" \
-        '.region == $region and .port == $port and .commit == $commit and .image == $image' \
-        "$(_psiphon_marker)" >/dev/null && [[ $(enabled "$_psiphon_service") == yes ]] &&
-        _psiphon_verify "$region" "$port" "$PSIPHON_IMAGE"; then
+    local region=$1 port=$2 image current
+    if psiphon_is_managed; then
+        current=$(_psiphon_settings_region) || return 1
+        image=$(jq -er '.image' "$(_psiphon_marker)") || return 1
+        if [[ $current == "$region" && $(jq -er '.port' "$(_psiphon_marker)") == "$port" &&
+              $(enabled "$_psiphon_service") == yes ]] &&
+            _psiphon_verify "$region" "$port" "$image"; then
+            return 0
+        fi
+    elif _psiphon_existing_install; then
+        _psiphon_external_endpoint "$port" || { fail 'Внешний SOCKS5 Psiphon недоступен.'; return 1; }
         return 0
     fi
     _psiphon_install "$region" "$port"
@@ -485,7 +523,7 @@ psiphon_configure() {
     local PSIPHON_REGION PSIPHON_PORT consent ru=no
     psiphon_select_settings || return
     if [[ $UI_INTERACTIVE == yes ]]; then ru=$(psiphon_choose_ru) || return; fi
-    info "Psiphon будет доступен по TCP 127.0.0.1:$PSIPHON_PORT. HTTP-прокси отключён."
+    info "Профиль будет использовать SOCKS5 Psiphon по TCP 127.0.0.1:$PSIPHON_PORT."
     consent=$(yes_no 'Установить или перенастроить Psiphon?' n) || return 1
     [[ $consent == yes ]] || return 0
     ui_run 'Подготовка Psiphon' apt_install_missing curl python3 iproute2 || return
@@ -503,7 +541,7 @@ psiphon_update() {
         return 0
     fi
     marker=$(_psiphon_marker) || return 1
-    region=$(_psiphon_env_region 2>/dev/null) || region=$(jq -r '.region' "$marker") || return 1
+    region=$(_psiphon_settings_region) || return 1
     port=$(jq -r '.port' "$marker") || return 1
     _psiphon_install "$region" "$port" update
 }

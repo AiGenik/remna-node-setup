@@ -10,6 +10,8 @@ load_host_settings() {
       if .schema == 1
         and (.node_domain | type) == "string"
         and (.admin_ips | type) == "string"
+        and ((.node_port == null) or (.node_port | type) == "number")
+        and ((.panel_ips // "") | type) == "string"
         and ((.ssh_port == null) or (.ssh_port | type) == "number")
         and ((.security // "yes") == "yes" or .security == "no")
         and ((.disable_ipv6 // "no") == "yes" or .disable_ipv6 == "no")
@@ -18,22 +20,23 @@ load_host_settings() {
         and ([.selfsteal, .bbr, .traffic_guard] | all(. == "yes" or . == "no"))
       then [.node_domain, (.ssh_port // ""), .admin_ips, .selfsteal, .selfsteal_server, .bbr, .traffic_guard,
             (.vpn_ports // ""), (.security // (if .ssh_port != null then "yes" else "no" end)),
-            (.disable_ipv6 // "no")] | .[]
+            (.node_port // ""), (.panel_ips // ""), (.disable_ipv6 // "no")] | .[]
       else error("invalid host configuration")
       end' "$file" 2>/dev/null); then
         fail "Не удалось прочитать настройки сервера из $file."
         return 2
     fi
     mapfile -t fields <<< "$data"
-    if [[ ${#fields[@]} != 10 ]] ||
+    if [[ ${#fields[@]} != 12 ]] ||
+        { [[ -n ${fields[9]} ]] && ! valid_port "${fields[9]}"; } ||
         { [[ -n ${fields[1]} ]] && ! valid_port "${fields[1]}"; } ||
         { [[ ${fields[3]} == yes || -n ${fields[0]} ]] && ! valid_domain "${fields[0]}"; }; then
         fail "Проверьте настройки сервера в $file."
         return 2
     fi
     NODE_DOMAIN=${fields[0]}
-    NODE_PORT=
-    PANEL_IPS=
+    NODE_PORT=${fields[9]}
+    PANEL_IPS=${fields[10]}
     SSH_PORT=${fields[1]}
     ADMIN_IPS=${fields[2]}
     ENABLE_SELFSTEAL=${fields[3]}
@@ -42,7 +45,7 @@ load_host_settings() {
     ENABLE_TRAFFIC_GUARD=${fields[6]}
     VPN_PORTS=${fields[7]}
     ENABLE_SECURITY=${fields[8]}
-    DISABLE_IPV6=${fields[9]}
+    DISABLE_IPV6=${fields[11]}
     VPN_PORTS_SAVED=yes
 }
 
@@ -70,11 +73,12 @@ _standalone_load() {
 _standalone_save() {
     local tmp
     tmp=$(mktemp "$CONFIG_DIR/.host.XXXXXX") || return
-    if ! jq -n --arg domain "$NODE_DOMAIN" --argjson ssh "${SSH_PORT:-null}" --arg admin "$ADMIN_IPS" \
+    if ! jq -n --arg domain "$NODE_DOMAIN" --argjson port "${NODE_PORT:-null}" --arg panel "${PANEL_IPS:-}" \
+        --argjson ssh "${SSH_PORT:-null}" --arg admin "$ADMIN_IPS" \
         --arg selfsteal "$ENABLE_SELFSTEAL" --arg webserver "$SELFSTEAL_SERVER" \
         --arg bbr "$ENABLE_BBR" --arg traffic "$ENABLE_TRAFFIC_GUARD" \
         --arg security "$ENABLE_SECURITY" --arg vpn "$VPN_PORTS" --arg ipv6 "${DISABLE_IPV6:-no}" \
-        '{schema:1,node_domain:$domain,ssh_port:$ssh,admin_ips:$admin,
+        '{schema:1,node_domain:$domain,node_port:$port,panel_ips:$panel,ssh_port:$ssh,admin_ips:$admin,
           selfsteal:$selfsteal,selfsteal_server:$webserver,bbr:$bbr,traffic_guard:$traffic,
           security:$security,vpn_ports:$vpn,disable_ipv6:$ipv6}' > "$tmp" ||
         ! mv -f -- "$tmp" "$CONFIG_DIR/host.json"; then
@@ -101,14 +105,32 @@ _standalone_access() {
     fi
 }
 
+_standalone_detect_node_access() {
+    if declare -F _node_external_inspect >/dev/null && _node_external_inspect; then
+        if valid_port "${_NODE_EXT_PORT:-}"; then
+            NODE_PORT=$_NODE_EXT_PORT
+        elif [[ -z $NODE_PORT ]]; then
+            if [[ ${UI_INTERACTIVE:-no} != yes ]]; then
+                fail 'Не удалось определить служебный порт существующей ноды. Откройте настройку защиты в терминале.'
+                return 1
+            fi
+            NODE_PORT=$(wizard_input 'Служебный порт существующей ноды' '' check_node_port) || return
+        fi
+    fi
+    if [[ -n $NODE_PORT && -z $PANEL_IPS ]]; then
+        PANEL_IPS=$(security_ufw_panel_ips_for_port "$NODE_PORT" 2>/dev/null || :)
+    fi
+}
+
 _standalone_apply_security() {
     ui_run 'Пакеты и правила UFW / Fail2Ban' security_apply_current && _standalone_save
 }
 
 standalone_security() {
     local consent
-    _standalone_load && apt_install_missing python3 && _standalone_access || return
+    _standalone_load && apt_install_missing python3 && _standalone_access && _standalone_detect_node_access || return
     if [[ ${UI_INTERACTIVE:-no} == yes ]]; then
+        if [[ -n $NODE_PORT ]]; then PANEL_IPS=$(ask_panel_ips "$PANEL_IPS") || return; fi
         VPN_PORTS=$(security_prompt_vpn_ports "$VPN_PORTS") || return
         security_preflight || return
         info "  UFW разрешит SSH на порту $SSH_PORT. Для остальных входящих соединений применяется запрет по умолчанию."
@@ -126,8 +148,7 @@ standalone_security() {
 
 _standalone_apply_bbr() {
     bbr_apply || return
-    if [[ $(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null) == bbr &&
-        $(sysctl -n net.core.default_qdisc 2>/dev/null) == fq ]]; then
+    if bbr_active; then
         ENABLE_BBR=yes
     else
         ENABLE_BBR=no
@@ -175,6 +196,17 @@ standalone_ipv6() {
     run_change "$scope" _standalone_apply_ipv6 "$desired"
 }
 
+_standalone_guard_panel() {
+    _standalone_detect_node_access || return
+    if [[ -n $NODE_PORT && -z $PANEL_IPS ]]; then
+        if [[ ${UI_INTERACTIVE:-no} != yes ]]; then
+            fail 'Для проверки списка TrafficGuard укажите IP панели в настройках защиты.'
+            return 1
+        fi
+        PANEL_IPS=$(ask_panel_ips '') || return
+    fi
+}
+
 _standalone_apply_traffic_guard() {
     ui_run 'Применение базы TrafficGuard' traffic_guard_apply "$1" && _standalone_save
 }
@@ -186,12 +218,7 @@ standalone_traffic_guard() {
         fail 'Сначала включите UFW в разделе [2] → [3] «Порты, UFW и защита SSH».'
         return 1
     fi
-    if [[ ! -f $STATE_DIR/traffic-guard/version ]] &&
-       declare -F _traffic_guard_external_present >/dev/null && _traffic_guard_external_present; then
-        fail 'Обнаружен ранее настроенный TrafficGuard или общий /etc/ipset.conf.'
-        return 1
-    fi
-    apt_install_missing ca-certificates curl python3 ipset iptables && get_admin_ip || return
+    apt_install_missing ca-certificates curl python3 ipset iptables && get_admin_ip && _standalone_guard_panel || return
     if [[ -z ${ADMIN_IP:-}${ADMIN_IPS:-} && ${UI_INTERACTIVE:-no} == yes ]]; then
         ADMIN_IPS=$(wizard_input 'Ваш доверенный IP для SSH' '' normalize_ips network) || return
     fi
@@ -216,6 +243,11 @@ standalone_selfsteal() {
     local scope='config selfsteal' acme_rule=no
     _standalone_load && release_wait_for_apt &&
         apt_install_missing ca-certificates curl python3 iproute2 || return
+    if [[ -z $NODE_DOMAIN ]] && declare -F _selfsteal_external_detect >/dev/null &&
+        _selfsteal_external_detect "${1-}"; then
+        NODE_DOMAIN=$_SELFSTEAL_EXT_DOMAIN
+        SELFSTEAL_SERVER=$_SELFSTEAL_EXT_SERVER
+    fi
     if [[ -z $NODE_DOMAIN || ${UI_INTERACTIVE:-no} == yes ]]; then
         info '  Домен должен указывать на публичный IP этого VPS. Для Cloudflare используйте DNS only.'
         NODE_DOMAIN=$(wizard_input 'Домен self-steal' "$NODE_DOMAIN" check_node_domain) || return

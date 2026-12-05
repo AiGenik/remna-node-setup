@@ -200,20 +200,6 @@ traffic_guard_apply() (
     local version checksum commit url work_dir=${1:-} binary set_names
     security_ufw_active || { fail "Перед TrafficGuard включите защиту UFW."; return 1; }
 
-    if [[ ! -f $installed/version ]]; then
-        set_names=$(ipset list -n) || return 1
-        if [[ -e /etc/ipset.conf ||
-              -e /etc/systemd/system/antiscan-ipset-restore.service ||
-              -e /etc/systemd/system/antiscan-move-rules.service ||
-              $set_names == *SCANNERS-BLOCK* ]] ||
-            iptables -w -S SCANNERS-BLOCK >/dev/null 2>&1 ||
-            ip6tables -w -S SCANNERS-BLOCK >/dev/null 2>&1; then
-            fail "Обнаружен ранее настроенный TrafficGuard или общий /etc/ipset.conf."
-            return 1
-        fi
-    fi
-
-    security_ufw_set_boot enabled || return
     if [[ -z $work_dir ]]; then
         work_dir=$(mktemp -d "$STATE_DIR/.traffic-guard.XXXXXX") || return 1
         # shellcheck disable=SC2064
@@ -228,6 +214,19 @@ traffic_guard_apply() (
     if [[ ! -f $binary ]]; then binary="$installed/traffic-guard"; fi
     traffic_guard_check_hash "$binary" "$checksum" ||
         { fail "Контрольная сумма TrafficGuard не совпала."; return 1; }
+    if [[ ! -f $installed/version ]]; then
+        set_names=$(ipset list -n) || return 1
+        if _traffic_guard_external_rules "$set_names"; then
+            if traffic_guard_verify "$work_dir"; then
+                info 'Внешний TrafficGuard уже применяет проверенный список.'
+                return 0
+            fi
+            fail "Обнаружена внешняя конфигурация TrafficGuard или общий /etc/ipset.conf. Проверьте её правила."
+            return 1
+        fi
+    fi
+
+    security_ufw_set_boot enabled || return
     if [[ $binary == "$installed/traffic-guard" && -f $installed/version &&
           $(< "$installed/version") == "$version" ]] &&
          traffic_guard_verify "$work_dir" 2>/dev/null; then
@@ -247,19 +246,21 @@ traffic_guard_apply() (
     printf '%s\n' "$commit" > "$installed/list-commit"
 )
 
+_traffic_guard_external_rules() {
+    local set_names=${1:-}
+    [[ -e /etc/ipset.conf || -L /etc/ipset.conf ||
+       -e /etc/systemd/system/antiscan-ipset-restore.service || -L /etc/systemd/system/antiscan-ipset-restore.service ||
+       -e /etc/systemd/system/antiscan-move-rules.service || -L /etc/systemd/system/antiscan-move-rules.service ||
+       $set_names == *SCANNERS-BLOCK* ]] ||
+        iptables -w -S SCANNERS-BLOCK >/dev/null 2>&1 ||
+        ip6tables -w -S SCANNERS-BLOCK >/dev/null 2>&1
+}
+
 _traffic_guard_external_present() {
-    local set_names=''
-    if command -v ipset >/dev/null 2>&1; then
-        set_names=$(ipset list -n 2>/dev/null || :)
-    fi
-    [[ -x /usr/local/bin/traffic-guard || -e /etc/ipset.conf ||
-       -e /etc/systemd/system/antiscan-ipset-restore.service ||
-       -e /etc/systemd/system/antiscan-move-rules.service ||
-       $set_names == *SCANNERS-BLOCK* ]] && return 0
-    if command -v iptables >/dev/null 2>&1 && iptables -w -S SCANNERS-BLOCK >/dev/null 2>&1; then
-        return 0
-    fi
-    traffic_guard_firewall_active 2>/dev/null
+    local set_names
+    set_names=$(ipset list -n 2>/dev/null || :)
+    [[ -x ${TRAFFIC_GUARD_BIN:-/usr/local/bin/traffic-guard} ]] ||
+        _traffic_guard_external_rules "$set_names" || traffic_guard_firewall_active 2>/dev/null
 }
 
 _traffic_guard_external_version() {
@@ -314,7 +315,7 @@ traffic_guard_status() {
 
 traffic_guard_capture_runtime() {
     local dir=$1
-    local saved set_name tool
+    local saved set_name tool hook rules
     if command -v ipset >/dev/null; then
         saved=$(ipset list -n) || return 1
         for set_name in SCANNERS-BLOCK-V4 SCANNERS-BLOCK-V6; do
@@ -325,7 +326,18 @@ traffic_guard_capture_runtime() {
     fi
     for tool in iptables ip6tables; do
         if command -v "$tool" >/dev/null && "$tool" -w -S SCANNERS-BLOCK >/dev/null 2>&1; then
-            touch "$dir/$tool-chain" || return 1
+            "$tool" -w -S SCANNERS-BLOCK > "$dir/$tool-chain" || return 1
+            if [[ $tool == iptables ]]; then hook=ufw-before-input; else hook=ufw6-before-input; fi
+            for hook in "$hook" INPUT; do
+                rules=$("$tool" -w -S "$hook" 2>/dev/null) || {
+                    [[ $hook != INPUT ]] || return 1
+                    rules=''
+                }
+                awk -v hook="$hook" '$1 == "-A" {
+                    n++
+                    if ($0 == "-A " hook " -j SCANNERS-BLOCK") print n
+                }' <<< "$rules" > "$dir/$tool-$hook.positions" || return 1
+            done
         fi
     done
     touch "$dir/traffic-guard-captured"
@@ -352,13 +364,34 @@ traffic_guard_restore_before_ufw() {
 
 traffic_guard_restore_after_ufw() {
     local dir=$1
-    local tool hook set_name
+    local tool hook set_name position
     [[ -f $dir/traffic-guard-captured ]] || return 0
 
     for tool in iptables ip6tables; do
+        if [[ $tool == iptables ]]; then hook=ufw-before-input; else hook=ufw6-before-input; fi
+        if [[ -s $dir/$tool-chain ]]; then
+            # Rebuild the saved chain without flushing the rest of the filter table.
+            if ! "$tool" -w -S SCANNERS-BLOCK >/dev/null 2>&1; then
+                "$tool" -w -N SCANNERS-BLOCK || return 1
+            fi
+            {
+                printf '*filter\n-F SCANNERS-BLOCK\n'
+                sed -n '/^-A SCANNERS-BLOCK /p' "$dir/$tool-chain"
+                printf 'COMMIT\n'
+            } | "$tool-restore" --wait --noflush || return 1
+            for hook in "$hook" INPUT; do
+                while "$tool" -w -C "$hook" -j SCANNERS-BLOCK >/dev/null 2>&1; do
+                    "$tool" -w -D "$hook" -j SCANNERS-BLOCK || return 1
+                done
+                while read -r position; do
+                    "$tool" -w -I "$hook" "$position" -j SCANNERS-BLOCK || return 1
+                done < "$dir/$tool-$hook.positions" || return 1
+            done
+            continue
+        fi
+        # Older snapshots recorded just the presence of the chain.
         [[ ! -f $dir/$tool-chain ]] || continue
         if command -v "$tool" >/dev/null && "$tool" -w -S SCANNERS-BLOCK >/dev/null 2>&1; then
-            if [[ $tool == iptables ]]; then hook=ufw-before-input; else hook=ufw6-before-input; fi
             while "$tool" -w -C "$hook" -j SCANNERS-BLOCK >/dev/null 2>&1; do
                 "$tool" -w -D "$hook" -j SCANNERS-BLOCK || return 1
             done

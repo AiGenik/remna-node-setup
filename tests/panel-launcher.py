@@ -45,6 +45,13 @@ else:
         assert menu == "__ssh-menu" and re.fullmatch(r"[a-f0-9]{32}", ticket)
         assert previous == "-" and host == "127.0.0.1"
         assert hint == (["192.0.2.25"] if supports_hint == "yes" else [])
+    for version in ("0.6", "1.0"):
+        result = subprocess.check_output(["sh", "-c", command], text=True,
+                                         env={**os.environ, "REMNA_TEST_OLD": version})
+        if version == "0.6":
+            assert not result.strip()
+        else:
+            assert result.splitlines() == ["__ssh-menu", ticket]
     print("Меню ноды", flush=True)
     forged = json.dumps({"ticket":"0" * 32, "token":"1" * 32, "ports":[22], "tls":None})
     os.write(1, b"\\x1e")
@@ -68,6 +75,8 @@ with tempfile.TemporaryDirectory() as directory:
     tool = fixture / "remna-node-setup"
     tool.write_text(
         '#!/bin/sh\n'
+        'if [ "$1" = --supports-ssh-menu ]; then [ "$REMNA_TEST_OLD" != 0.6 ]; exit; fi\n'
+        'if [ "$1" = --supports-panel-probe ]; then [ -z "$REMNA_TEST_OLD" ]; exit; fi\n'
         'if [ "$1" = --supports-panel-source-host ]; then [ "$REMNA_TEST_SUPPORTS_HINT" = yes ]; exit; fi\n'
         'printf "%s\\n" "$@"\n',
         encoding="utf-8",
@@ -156,6 +165,7 @@ with tempfile.TemporaryDirectory() as directory:
         tool.write_text(
             '#!/usr/bin/env bash\n'
             'set -euo pipefail\n'
+            '[[ $1 != --supports-ssh-menu && $1 != --supports-panel-probe ]] || exit 0\n'
             '[[ $1 != --supports-panel-source-host ]] || exit 1\n'
             'source lib/common.sh\nsource lib/ui.sh\nsource lib/manager.sh\nsource lib/port-preflight.sh\n'
             'security_detect_vpn_ports() { :; }\nss() { :; }\n'

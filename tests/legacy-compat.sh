@@ -53,6 +53,10 @@ printf 'default.conf\n' > "$fixture/letsencrypt/renewal/node.example.com.conf"
 
 cat > "$fixture/legacy-node/docker-compose.yml" <<'YML'
 services:
+  monitoring:
+    image: example/monitor:1
+    environment:
+      - NODE_PORT=9999
   remnanode:
     container_name: remnanode
     image: remnawave/node:latest
@@ -250,8 +254,65 @@ if do_restore "$snap_id" >/dev/null 2>&1; then exit 1; fi
 vpn_port_require_firewall
 [[ $_VPN_PORT_LEGACY_MODE == yes && $NODE_PORT == 3003 && $PANEL_IPS == 192.0.2.10 && $VPN_PORTS == 443/tcp ]]
 
-# 7. External node update safety guard.
-update_msg=$(update_node force)
-grep -Fq 'Найдена внешняя нода' <<< "$update_msg"
+# 7. Reuse the manual project, keep the old image available on failure,
+# and reject a Compose that no longer describes the running node.
+manual_image="sha256:$(printf 'a%.0s' {1..64})"
+next_image="sha256:$(printf 'b%.0s' {1..64})"
+legacy_dir="$fixture/legacy-node"
+printf '%s\n' "$manual_image" > "$fixture/live-image"
+: > "$fixture/calls"
+node_prepare_docker() { :; }
+_node_trusted_project_path() { [[ $1 == "$legacy_dir" || $1 == "$legacy_dir/docker-compose.yml" ]]; }
+_node_external_wait() { [[ $(< "$fixture/live-image") == "$1" && ${reject_image:-} != "$1" ]]; }
+_node_docker() {
+    case "$1 $2" in
+        'container inspect')
+            case $4 in
+                *'.State.Status'*) printf 'running\t%s/docker-compose.yml\tremnawave/node:latest\nNODE_PORT=3003\n' "$legacy_dir" ;;
+                '{{json .Config.Labels}}') jq -n --arg dir "$legacy_dir" '{
+                    "com.docker.compose.project":"manual",
+                    "com.docker.compose.service":"node",
+                    "com.docker.compose.project.working_dir":$dir,
+                    "com.docker.compose.project.config_files":($dir + "/docker-compose.yml")}' ;;
+                '{{json .Config.Env}}') printf '["NODE_PORT=3003","SECRET_KEY=fixture"]\n' ;;
+                '{{.Id}}') printf 'container-id\n' ;;
+                '{{.Image}}') cat "$fixture/live-image" ;;
+                *) return 1 ;;
+            esac ;;
+        'image inspect')
+            if [[ $# == 3 ]]; then return 0; fi
+            case $4 in
+                '{{.Id}}')
+                    if [[ $5 == remnawave/node@"$manual_image" ]]; then printf '%s\n' "$manual_image"
+                    else printf '%s\n' "$next_image"; fi ;;
+                '{{json .RepoDigests}}') printf '["remnawave/node@%s"]\n' "$manual_image" ;;
+                *) return 1 ;;
+            esac ;;
+        'compose --project-name')
+            [[ $3 == manual && $4 == --project-directory && $5 == "$legacy_dir" &&
+               $6 == -f && $7 == "$legacy_dir/docker-compose.yml" ]] || return 1
+            shift 7
+            printf '%s\n' "$*" >> "$fixture/calls"
+            case $1 in
+                config) jq -n --arg secret "${compose_secret:-fixture}" '{services:{node:{
+                    container_name:"remnanode",image:"remnawave/node:latest",network_mode:"host",
+                    environment:{NODE_PORT:"3003",SECRET_KEY:$secret}}}}' ;;
+                pull) [[ $2 == node ]] ;;
+                up) [[ $* == *'--no-deps'* && ${!#} == node ]] && printf '%s\n' "$next_image" > "$fixture/live-image" ;;
+                -f) [[ $2 == "$STATE_DIR/external-node-rollback.json" && $3 == up ]] &&
+                    printf '%s\n' "$manual_image" > "$fixture/live-image" ;;
+                *) return 1 ;;
+            esac ;;
+        *) return 1 ;;
+    esac
+}
+if outcome=$(reject_image=$next_image update_node force 2>&1); then exit 1; fi
+[[ $outcome == *'Восстановлен предыдущий образ'* && $(< "$fixture/live-image") == "$manual_image" ]]
+: > "$fixture/calls"
+if compose_secret=different update_node force >/dev/null 2>&1; then exit 1; fi
+[[ $(< "$fixture/calls") == 'config --format json' ]]
+update_node force
+[[ $(< "$fixture/live-image") == "$next_image" && ! -e $STATE_DIR/external-node-rollback.json ]]
+if grep -Eq 'SECRET_KEY|legacy-super-secret|different' "$fixture/calls"; then exit 1; fi
 
 printf '%s\n' 'Проверены совместимость со старыми серверами и единое поведение всех пунктов.'

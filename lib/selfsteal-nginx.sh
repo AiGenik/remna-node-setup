@@ -15,16 +15,6 @@ _selfsteal_nginx_owned_config() {
         grep -Fxq -- "$_selfsteal_marker" "$_nginx_selfsteal_config"
 }
 
-_nginx_selfsteal_stock_file() {
-    local path=$1 expected actual
-    [[ -f $path && ! -L $path ]] || return 1
-    expected=$(dpkg-query -W -f='${Conffiles}' nginx-common 2>/dev/null |
-        awk -v path="$path" '$1 == path { print $2 }') || return 1
-    [[ $expected =~ ^[0-9a-f]{32}$ ]] || return 1
-    actual=$(md5sum -- "$path") || return 1
-    [[ ${actual%% *} == "$expected" ]]
-}
-
 nginx_selfsteal_preflight() {
     local path
     if [[ -e $_nginx_selfsteal_config || -L $_nginx_selfsteal_config ]] &&
@@ -45,7 +35,7 @@ nginx_selfsteal_preflight() {
         return 1
     fi
     if [[ -e /etc/nginx/nginx.conf || -L /etc/nginx/nginx.conf ]] &&
-        ! _nginx_selfsteal_stock_file /etc/nginx/nginx.conf; then
+        ! _selfsteal_stock_file nginx-common /etc/nginx/nginx.conf; then
         fail 'Найден изменённый nginx.conf. Для self-steal нужен отдельный VPS.'
         return 1
     fi
@@ -55,7 +45,7 @@ nginx_selfsteal_preflight() {
         fi
         if [[ $path == /etc/nginx/sites-enabled/default && -L $path &&
             $(readlink -f -- "$path") == /etc/nginx/sites-available/default ]] &&
-            _nginx_selfsteal_stock_file /etc/nginx/sites-available/default; then
+            _selfsteal_stock_file nginx-common /etc/nginx/sites-available/default; then
             continue
         fi
         fail "Найден чужой сайт Nginx в $path."
@@ -149,7 +139,7 @@ EOF_NGINX
 _nginx_selfsteal_disable_stock_default() {
     local link=/etc/nginx/sites-enabled/default target=/etc/nginx/sites-available/default
     if [[ -L $link && $(readlink -f -- "$link") == "$target" ]] &&
-        _nginx_selfsteal_stock_file "$target"; then
+        _selfsteal_stock_file nginx-common "$target"; then
         rm -f -- "$link"
     fi
 }
@@ -269,12 +259,10 @@ nginx_selfsteal_apply() {
 nginx_selfsteal_stop() {
     _selfsteal_nginx_owned_config && nginx_selfsteal_preflight || return 1
     if [[ -f /etc/systemd/system/$_nginx_selfsteal_renewal.timer ]]; then
-        systemctl disable --now "$_nginx_selfsteal_renewal.timer" || return 1
-        systemctl stop "$_nginx_selfsteal_renewal.service" || return 1
+        _selfsteal_disable_unit "$_nginx_selfsteal_renewal.timer" || return 1
+        if systemctl is-active --quiet "$_nginx_selfsteal_renewal.service"; then
+            systemctl stop "$_nginx_selfsteal_renewal.service" || return 1
+        fi
     fi
-    systemctl disable --now nginx.service || return 1
-    if [[ ! -e /etc/nginx/sites-enabled/default && ! -L /etc/nginx/sites-enabled/default ]] &&
-        _nginx_selfsteal_stock_file /etc/nginx/sites-available/default; then
-        ln -s /etc/nginx/sites-available/default /etc/nginx/sites-enabled/default
-    fi
+    _selfsteal_disable_unit nginx.service
 }

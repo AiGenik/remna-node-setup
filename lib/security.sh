@@ -283,9 +283,10 @@ PY
 }
 
 security_remove_managed_ufw_rules() {
-    local keep_ssh=${1:-no} rules number rule groups='ssh|panel|node|vpn|vpn-closed|acme'
+    local keep_ssh=${1:-no} rules number rule groups='vpn|vpn-closed|acme'
     local -a arguments=()
-    if [[ $keep_ssh == yes ]]; then groups='panel|node|vpn|vpn-closed|acme'; fi
+    if [[ $keep_ssh != yes ]]; then groups+='|ssh'; fi
+    if [[ -n ${NODE_PORT:-} ]]; then groups+='|panel|node'; fi
     local stored_pattern="^ufw ((allow|deny) [0-9]+/(tcp|udp)|allow from [[:xdigit:].:/]+ to any port [0-9]+ proto tcp) comment '(remna-node-setup:($groups))'$"
 
     if ! security_ufw_active; then
@@ -396,9 +397,37 @@ EOF_JAIL
     fail2ban-client status sshd >/dev/null
 }
 
+security_panel_policy() {
+    local family=$1 tool=iptables chain=ufw-user-input rules
+    if [[ $family == 6 ]]; then tool=ip6tables; chain=ufw6-user-input; fi
+    rules=$("$tool" -w -S "$chain") || { fail "Не удалось прочитать действующие правила UFW IPv$family."; return 1; }
+    python3 "$PROJECT_DIR/lib/ufw-panel.py" "$family" "$NODE_PORT" "$PANEL_IPS" <<< "$rules"
+}
+
+security_set_panel_access() {
+    local external=$1 panel_ip family policy network
+    local -a panel_addresses
+    if [[ $external != yes ]]; then
+        ufw prepend deny in proto tcp to any port "$NODE_PORT" comment remna-node-setup:node || return 1
+    fi
+    read -r -a panel_addresses <<< "$PANEL_IPS"
+    for panel_ip in "${panel_addresses[@]}"; do
+        ufw prepend allow in proto tcp from "$panel_ip" to any port "$NODE_PORT" comment remna-node-setup:panel || return 1
+    done
+    [[ $external == yes ]] || return 0
+    # UFW leaves an existing administrator rule in its original position on
+    # prepend. Append a missing denial after the verified panel permissions.
+    for family in 4 6; do
+        policy=$(security_panel_policy "$family") || return
+        if [[ $policy == needs-deny ]]; then
+            if [[ $family == 4 ]]; then network=0.0.0.0/0; else network=::/0; fi
+            ufw deny in proto tcp from "$network" to any port "$NODE_PORT" comment remna-node-setup:node || return
+        fi
+    done
+}
+
 security_apply() {
-    local panel_ip vpn_ports ufw_state ufw_status external_rules change_default=yes guard_was_active=no
-    local -a panel_addresses=()
+    local vpn_ports ufw_state ufw_status external_rules family policy change_default=yes guard_was_active=no
     security_preflight || return 1
 
     vpn_ports=$(security_configured_vpn_ports) || return 1
@@ -428,13 +457,7 @@ security_apply() {
     fi
     # A full UFW reload can clear runtime hooks, including TrafficGuard's.
     if [[ $change_default == yes ]]; then ufw default deny incoming || return 1; fi
-    if [[ -n ${NODE_PORT:-} ]]; then
-        ufw prepend deny in proto tcp to any port "$NODE_PORT" comment remna-node-setup:node || return 1
-        read -r -a panel_addresses <<< "$PANEL_IPS"
-        for panel_ip in "${panel_addresses[@]}"; do
-            ufw prepend allow in proto tcp from "$panel_ip" to any port "$NODE_PORT" comment remna-node-setup:panel || return 1
-        done
-    fi
+    if [[ -n ${NODE_PORT:-} ]]; then security_set_panel_access "$external_rules" || return; fi
     security_allow_vpn_ports "$vpn_ports" || return 1
     if [[ ${ENABLE_SELFSTEAL:-no} == yes ]]; then
         security_allow_acme || return 1
@@ -444,6 +467,12 @@ security_apply() {
         ufw --force enable || return 1
     fi
     security_ufw_active || { fail "UFW не активировался."; return 1; }
+    if [[ -n ${NODE_PORT:-} ]]; then
+        for family in 4 6; do
+            policy=$(security_panel_policy "$family") || return
+            [[ $policy == protected ]] || { fail "В UFW IPv$family отсутствует запрет TCP $NODE_PORT для остальных адресов."; return 1; }
+        done
+    fi
     security_ufw_set_boot enabled || return
     if [[ $guard_was_active == yes ]] &&
        { [[ $change_default == yes ]] || ! traffic_guard_firewall_active; }; then
@@ -522,7 +551,7 @@ security_ufw_panel_ips_for_port() {
     security_ufw_active || return 1
     rules=$(LC_ALL=C ufw status 2>/dev/null) || return 1
     awk -v port="$port" '
-        ($1 == port || $1 == port "/tcp") && $0 !~ /\(v6\)/ && $0 ~ /[[:space:]]ALLOW([[:space:]]+IN)?[[:space:]]+/ {
+        ($1 == port || $1 == port "/tcp") && $0 ~ /[[:space:]]ALLOW([[:space:]]+IN)?[[:space:]]+/ {
             ip = ""
             for (i = 2; i <= NF; i++) {
                 if ($i ~ /^#/) break
@@ -530,7 +559,7 @@ security_ufw_panel_ips_for_port() {
                     ip = $(i + 1)
                 }
             }
-            if (ip != "" && ip != "IN" && ip != "Anywhere" && !seen[ip]++) out = (out ? out " " : "") ip
+            if (ip ~ /^[[:xdigit:].:]+$/ && !seen[ip]++) out = (out ? out " " : "") ip
         }
         END { if (out != "") print out }
     ' <<< "$rules"
@@ -681,6 +710,11 @@ bbr_apply() {
         return 1
     fi
     info "BBR активен, fq задан как очередь по умолчанию."
+}
+
+bbr_active() {
+    [[ $(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null) == bbr &&
+       $(sysctl -n net.core.default_qdisc 2>/dev/null) == fq ]]
 }
 
 bbr_status() {

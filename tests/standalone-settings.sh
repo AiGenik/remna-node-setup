@@ -36,6 +36,7 @@ traffic_guard_prepare() { [[ -d $1 ]]; }
 traffic_guard_apply() { [[ -d $1 ]]; }
 traffic_guard_status() { :; }
 security_install_sshd_jail() { :; }
+security_panel_policy() { printf 'protected\n'; }
 security_ufw_set_boot() { [[ $1 == enabled ]]; }
 
 sysctl() {
@@ -116,12 +117,34 @@ load_host_settings
 [[ $ENABLE_TRAFFIC_GUARD == yes && $ENABLE_SELFSTEAL == yes && $ENABLE_BBR == yes ]]
 [[ $(< "$CONFIG_DIR/scope") == 'config network' ]]
 
+(
+    # Older standalone state did not store the node's control port or panel IPs.
+    test_external=yes
+    _node_external_inspect() { [[ $test_external == yes ]] || return 1; _NODE_EXT_PORT=3003; }
+    security_ufw_panel_ips_for_port() { [[ $1 == 3003 ]] && printf '192.0.2.21\n'; }
+    unset NODE_PORT PANEL_IPS
+    standalone_security
+    load_host_settings
+    [[ $NODE_PORT == 3003 && $PANEL_IPS == 192.0.2.21 ]]
+    grep -Fqx 'prepend allow in proto tcp from 192.0.2.21 to any port 3003 comment remna-node-setup:panel' "$CONFIG_DIR/ufw.log"
+    test_external=no
+    standalone_bbr
+    load_host_settings
+    [[ $NODE_PORT == 3003 && $PANEL_IPS == 192.0.2.21 ]]
+)
 cp -- "$CONFIG_DIR/host.json" "$CONFIG_DIR/before.json"
 SKIP_APPLY=yes
 if standalone_selfsteal nginx; then exit 1; fi
 cmp -s "$CONFIG_DIR/before.json" "$CONFIG_DIR/host.json"
 
 printf '%s\n' 'Standalone-компоненты, настройки и области отката проверены.'
+(
+    # A kernel can decline BBR while the other wizard stages still succeed.
+    sysctl() { return 1; }
+    save_config() { [[ $ENABLE_BBR == no ]]; }
+    ENABLE_BBR=yes
+    apply_bbr
+)
 "$PROJECT_DIR/tests/vpn-ports.sh"
 "$PROJECT_DIR/tests/apt-packages.sh"
 "$PROJECT_DIR/tests/traffic-guard-updates.sh"

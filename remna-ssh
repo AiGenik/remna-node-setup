@@ -458,7 +458,7 @@ while :; do
     if [[ -n $panel ]]; then args="__ssh-menu $ticket ${previous:--} $probe_host"; fi
     tool=/usr/local/bin/remna-node-setup
     if [[ $bootstrap == yes ]]; then
-        command="if [ ! -x $tool ]; then
+        command="if [ ! -x $tool ] && ! { [ -L $tool ] && sudo test -x $tool; }; then
             printf '%s\n' 'На VPS не найден Remna Node Setup — устанавливаю автоматически...'
             inst=\$(curl -qfsSL --proto '=https' https://github.com/AiGenik/remna-node-setup/raw/HEAD/install.sh) || exit 1
             if [ \"\$(id -u)\" -eq 0 ]; then
@@ -468,14 +468,22 @@ while :; do
             fi
         fi"
     else
-        command="if [ ! -x $tool ]; then
+        command="if [ ! -x $tool ] && ! { [ -L $tool ] && sudo test -x $tool; }; then
             printf '%s\n' 'На VPS не найден Remna Node Setup. Сначала установите мастер по шагу 1 в README.' >&2
             exit 127
         fi"
     fi
     command="$command; set -- $args"
-    if [[ -n $panel_host ]]; then
-        command="$command; if $tool --supports-panel-source-host >/dev/null 2>&1; then set -- \"\$@\" $panel_host; fi"
+    command="$command; supports() { if [ -x $tool ]; then $tool \"\$1\"; else sudo $tool \"\$1\"; fi; }"
+    if [[ -n $panel ]]; then
+        command="$command; if ! supports --supports-panel-probe >/dev/null 2>&1; then set -- __ssh-menu $ticket${previous:+ $previous}"
+        if [[ -n $panel_host ]]; then
+            command="$command; elif supports --supports-panel-source-host >/dev/null 2>&1; then set -- \"\$@\" $panel_host"
+        fi
+        command="$command; fi"
+    fi
+    if [[ -z $previous ]]; then
+        command="$command; if ! supports --supports-ssh-menu >/dev/null 2>&1; then set --; fi"
     fi
     command="$command; if [ \"\$(id -u)\" -eq 0 ]; then exec $tool \"\$@\"; else exec sudo $tool \"\$@\"; fi"
     result=0

@@ -48,6 +48,8 @@ apply_system_package_updates() {
         printf 'packages-safe\n' >> "$trace"
     fi
 }
+_node_owned_config() { [[ ${external_node:-no} == no ]]; }
+_node_external_inspect() { [[ ${external_node:-no} == yes ]]; }
 node_verify() { :; }
 update_node() { printf 'node-%s\n' "$1" >> "$trace"; }
 psiphon_is_managed() { :; }
@@ -79,6 +81,25 @@ simulate_dependency=yes guard_matches=yes apply_combined_updates auto 0 >/dev/nu
 diff -u <(printf '%s\n' node-if-needed psiphon) "$trace"
 if fingerprint=changed update_guard_verified "$STATE_DIR" before >/dev/null 2>&1; then exit 1; fi
 if guard_matches=yes apply_combined_updates manual 1 >/dev/null 2>&1; then exit 1; fi
+
+# An old node.json may remain after the node was moved to a manual Compose project.
+: > "$trace"
+external_node=yes apply_combined_updates auto 0 >/dev/null
+if grep -q '^node-' "$trace"; then exit 1; fi
+: > "$trace"
+external_node=yes apply_combined_updates manual 0 >/dev/null
+grep -Fxq 'node-if-needed' "$trace"
+
+# Standalone settings can contain a panel port without any installed node.
+rm -- "$CONFIG_DIR/node.json"
+touch "$CONFIG_DIR/host.json"
+load_host_settings() { load_config; }
+: > "$trace"
+apply_combined_updates manual 0 >/dev/null
+if grep -q '^node-' "$trace"; then exit 1; fi
+: > "$trace"
+external_node=yes apply_combined_updates manual 0 >/dev/null
+grep -Fxq 'node-if-needed' "$trace"
 
 psiphon_outbound() {
     printf '%s\n' '{"tag":"psiphon-out","protocol":"socks","settings":{"address":"127.0.0.1","port":1080}}'

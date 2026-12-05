@@ -130,8 +130,6 @@ show_panel_help() {
 
 apply_installation() {
     local image=$1 traffic_stage=$2
-    if [[ $install_node == yes || $has_node == yes ]]; then save_config || return
-    else _standalone_save || return; fi
     if [[ $install_node == yes ]]; then save_secret || return; fi
     if [[ $install_security == yes ]]; then
         ui_install_phase security_apply_current || return
@@ -141,9 +139,14 @@ apply_installation() {
         rm -f -- "$CONFIG_DIR/host.json" || return
     fi
     if [[ $install_selfsteal == yes ]]; then ui_install_phase selfsteal_apply || return; fi
-    if [[ $install_bbr == yes ]]; then ui_install_phase bbr_apply || return; fi
+    if [[ $install_bbr == yes ]]; then
+        ui_install_phase bbr_apply || return
+        if ! bbr_active; then ENABLE_BBR=no; fi
+    fi
     if [[ $install_ipv6 == yes ]]; then ui_install_phase ipv6_apply yes || return; fi
     if [[ $install_guard == yes ]]; then ui_install_phase traffic_guard_apply "$traffic_stage" || return; fi
+    if [[ $install_node == yes || $has_node == yes ]]; then save_config || return
+    else _standalone_save || return; fi
     ui_install_progress "$UI_PROGRESS_DONE"
 }
 
@@ -208,6 +211,21 @@ install_wizard() {
     local UI_INSTALL_TITLE='Установка ноды'
     local UI_PROGRESS_DONE=0
     local -a UI_INSTALL_PHASES=() selected_components=()
+    local external_node=no
+    if ! _node_owned_config && _node_external_inspect; then
+        external_node=yes
+        info "Найдена внешняя нода (${_NODE_EXT_COMPOSE:-контейнер remnanode})."
+        if [[ $mode == node-only ]]; then
+            if [[ $UI_INTERACTIVE == yes ]]; then
+                consent=$(yes_no '  Пересоздать ноду с настройками исходного Compose?' n) || return
+                [[ $consent == yes ]] || return 0
+            fi
+            node_external_update reinstall
+            return
+        fi
+        install_node=no
+        info 'Существующая нода сохранена. Отдельная переустановка доступна в пункте «Только нода».'
+    fi
     if [[ $mode == full ]]; then
         steps=6
         UI_INSTALL_TITLE='Полная установка ноды (всё под ключ)'
@@ -215,7 +233,9 @@ install_wizard() {
         if [[ $UI_INTERACTIVE == yes ]]; then
             ui_section 'Состав установки'
             ui_install_exit_hint
-            install_node=$(yes_no '  Установить или настроить ноду Remnawave (требуется Docker)?' y) || return
+            if [[ $external_node == no ]]; then
+                install_node=$(yes_no '  Установить или настроить ноду Remnawave (требуется Docker)?' y) || return
+            fi
             install_security=$(yes_no '  Настроить входящие порты UFW и защиту SSH через Fail2Ban?' y) || return
         fi
     fi
@@ -274,7 +294,12 @@ install_wizard() {
         install_selfsteal=$(yes_no '  Настроить self-steal для REALITY (веб-сервер + Certbot)?' "$([[ $selfsteal_default == yes ]] && printf y || printf n)") || return
         if [[ $install_selfsteal == yes ]]; then
             ENABLE_SELFSTEAL=yes
-            if valid_domain "$NODE_DOMAIN"; then selfsteal_domain=$NODE_DOMAIN; fi
+            if valid_domain "$NODE_DOMAIN"; then
+                selfsteal_domain=$NODE_DOMAIN
+            elif declare -F _selfsteal_external_detect >/dev/null && _selfsteal_external_detect; then
+                selfsteal_domain=$_SELFSTEAL_EXT_DOMAIN
+                SELFSTEAL_SERVER=$_SELFSTEAL_EXT_SERVER
+            fi
             info '  Для HTTPS укажите домен, направленный на этот VPS.'
             NODE_DOMAIN=$(wizard_input 'Домен self-steal' "$selfsteal_domain" check_node_domain) || return
             SELFSTEAL_SERVER=$(select_selfsteal_server "$SELFSTEAL_SERVER") || return
@@ -305,8 +330,8 @@ install_wizard() {
         fi
         ui_step "$((node_steps + 2))" 'Порты и защита' "$steps"
         if [[ $install_security == yes ]]; then
-            if [[ $install_node == no && $has_node == no ]] && _node_external_inspect; then
-                if valid_port "${_NODE_EXT_PORT:-}"; then NODE_PORT=$_NODE_EXT_PORT; fi
+            if [[ $install_node == no && $has_node == no ]]; then
+                _standalone_detect_node_access || return
             fi
             if [[ $ENABLE_SECURITY == no && -z $VPN_PORTS ]]; then
                 VPN_PORTS=443/tcp
@@ -331,6 +356,7 @@ install_wizard() {
             UI_INSTALL_PHASES+=('Пакеты защиты')
         elif [[ $install_guard == yes ]]; then
             get_admin_ip || return
+            if [[ $install_node == no && $has_node == no ]]; then _standalone_guard_panel || return; fi
             UI_INSTALL_PHASES+=('Пакеты TrafficGuard')
         fi
         if [[ $install_guard == yes ]]; then
@@ -452,10 +478,12 @@ install_wizard() {
         fi
         ui_install_progress "$UI_PROGRESS_DONE"
     fi
-    if [[ $auto_updates == yes ]] && declare -F auto_update_configure >/dev/null; then
+    if [[ $auto_updates == yes ]]; then
         if ! ui_install_phase auto_update_configure enable; then
             ui_install_checkpoint || return
-            warn 'Не удалось включить автообновления; повторите в [5] → [9].'
+            warn 'Не удалось включить автообновления. Повторите в [5] → [9].'
+            if [[ $UI_CLEAR == yes ]] && has_scope "$scope" network; then ui_network_confirmation; fi
+            return 1
         fi
         ui_install_progress "$UI_PROGRESS_DONE"
     fi
@@ -536,7 +564,9 @@ configure_security() {
 }
 
 apply_bbr() {
-    save_config && bbr_apply
+    bbr_apply || return
+    if bbr_active; then ENABLE_BBR=yes; else ENABLE_BBR=no; fi
+    save_config
 }
 
 configure_bbr() {
@@ -607,13 +637,10 @@ configure_traffic_guard() {
     require_config || return
     [[ -n ${ADMIN_IP:-}${ADMIN_IPS:-} ]] || { fail 'Укажите доверенный адрес при запуске мастера.'; return 1; }
     security_ufw_active || { fail 'Сначала включите UFW через [2] → [3] «Порты, UFW и защита SSH».'; return 1; }
-    if [[ ! -f $STATE_DIR/traffic-guard/version ]] &&
-       declare -F _traffic_guard_external_present >/dev/null && _traffic_guard_external_present; then
-        fail 'Обнаружен ранее настроенный TrafficGuard или общий /etc/ipset.conf.'
-        return 1
-    fi
     consent=$(yes_no 'Проверить и применить свежую версию и базу TrafficGuard?' n) || return
     [[ $consent == yes ]] || return 0
+    apt_install_missing ca-certificates curl python3 ipset iptables || return
+    ADMIN_IPS=${ADMIN_IPS:-$ADMIN_IP}
     ENABLE_TRAFFIC_GUARD=yes
     prepare_and_change_traffic_guard apply_traffic_guard
 }
@@ -706,12 +733,9 @@ update_system_packages() {
 
 update_node() {
     local image installed
-    if [[ ! -e $CONFIG_DIR/node.json ]] &&
-       declare -F _node_external_inspect >/dev/null && ! _node_owned_config && _node_external_inspect; then
-        local loc=${_NODE_EXT_DIR:-/opt/remnanode}
-        info "Найдена внешняя нода ($loc)."
-        info "Чтобы не затронуть её конфигурацию, обновляйте контейнер её compose-файлом (cd $loc && docker compose pull && docker compose up -d)."
-        return 0
+    if ! _node_owned_config && _node_external_inspect; then
+        node_external_update "${1:-force}"
+        return
     fi
     require_config || return
     if [[ $ENABLE_SECURITY == yes ]] && ! security_ufw_active; then
@@ -742,7 +766,7 @@ _legacy_host_detected() {
 
 backup_scope() {
     local scope='config'
-    if [[ -n $NODE_PORT ]]; then scope+=' node'; fi
+    if [[ -n $NODE_PORT && -f $CONFIG_DIR/node.json ]]; then scope+=' node'; fi
     if [[ $ENABLE_SECURITY == yes || $ENABLE_TRAFFIC_GUARD == yes ]]; then scope+=' network'; fi
     if [[ $ENABLE_SELFSTEAL == yes ]]; then scope+=' selfsteal'; fi
     if [[ $ENABLE_BBR == yes ]]; then scope+=' bbr'; fi

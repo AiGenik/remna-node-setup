@@ -97,8 +97,37 @@ _node_render_compose "remnawave/node:9.4.0@sha256:$arm64"
 if node_release_image 2>/dev/null; then exit 1; fi
 [[ $(< "$fixture/requests") == https://api.github.com/repos/remnawave/node/releases/latest ]]
 
+# Existing distribution engines should gain their own Compose plugin without
+# replacing Docker or mixing package repositories.
+(
+    # shellcheck disable=SC2317 # command -v checks the Docker CLI.
+    docker() { return 99; }
+    _node_docker() {
+        [[ $* == info ]] || { [[ $* == 'compose version' && -s $fixture/plugin ]]; }
+    }
+    apt_installed_version() { if [[ $1 == "$engine" ]]; then printf '1\n'; fi; }
+    apt_install_current() { printf '%s\n' "$@" > "$fixture/plugin"; }
+    release_host_platform() { printf '%s\n' "$platform_name"; }
+    engine=docker.io
+    platform_name='ubuntu noble'
+    node_prepare_docker
+    [[ $(< "$fixture/plugin") == docker-compose-v2 ]]
+    rm -- "$fixture/plugin"
+    platform_name='debian trixie'
+    node_prepare_docker
+    [[ $(< "$fixture/plugin") == docker-compose ]]
+    rm -- "$fixture/plugin"
+    engine=docker-ce-cli
+    node_prepare_docker
+    [[ $(< "$fixture/plugin") == docker-compose-plugin ]]
+)
+
 previous="remnawave/node:9.2.0@sha256:$amd64"
 _node_render_compose "$previous"
+jq '.services.remnanode.volumes = ["node-data:/var/log/remna"] |
+    .volumes = {"node-data":{}} | .services.metrics = {image:"example/metrics:1"}' \
+    "$NODE_DIR/compose.yaml" > "$fixture/custom.json"
+mv -- "$fixture/custom.json" "$NODE_DIR/compose.yaml"
 node_preflight() { return 0; }
 node_prepare_docker() { return 0; }
 _node_wait_ready() { return 0; }
@@ -116,6 +145,8 @@ node_apply ""
 [[ ! -s $fixture/requests ]]
 [[ $(< "$fixture/pulls") == "$selected" ]]
 [[ $(jq -er '.services.remnanode.image' "$NODE_DIR/compose.yaml") == "$selected" ]]
+jq -e '.services.remnanode.volumes == ["node-data:/var/log/remna"] and .volumes["node-data"] == {} and
+    .services.metrics.image == "example/metrics:1"' "$NODE_DIR/compose.yaml" >/dev/null
 
 _node_render_compose "$previous"
 node_restore_runtime running

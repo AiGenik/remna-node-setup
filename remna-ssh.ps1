@@ -924,13 +924,23 @@ function Invoke-RemnaSshMain {
 
             $tool = '/usr/local/bin/remna-node-setup'
             if ($bootstrap -eq 'yes') {
-                $command = "if [ ! -x $tool ]; then printf '%s\n' 'На VPS не найден Remna Node Setup — устанавливаю автоматически...'; inst=`$(curl -qfsSL --proto '=https' https://github.com/AiGenik/remna-node-setup/raw/HEAD/install.sh) || exit 1; if [ `"`$(id -u)`" -eq 0 ]; then bash -c `"`$inst`" -- </dev/null || exit 1; else printf '%s\n' `"`$inst`" | sudo bash -s -- || exit 1; fi; fi"
+                $command = "if [ ! -x $tool ] && ! { [ -L $tool ] && sudo test -x $tool; }; then printf '%s\n' 'На VPS не найден Remna Node Setup — устанавливаю автоматически...'; inst=`$(curl -qfsSL --proto '=https' https://github.com/AiGenik/remna-node-setup/raw/HEAD/install.sh) || exit 1; if [ `"`$(id -u)`" -eq 0 ]; then bash -c `"`$inst`" -- </dev/null || exit 1; else printf '%s\n' `"`$inst`" | sudo bash -s -- || exit 1; fi; fi"
             } else {
-                $command = "if [ ! -x $tool ]; then printf '%s\n' 'На VPS не найден Remna Node Setup. Сначала установите мастер по шагу 1 в README.' >&2; exit 127; fi"
+                $command = "if [ ! -x $tool ] && ! { [ -L $tool ] && sudo test -x $tool; }; then printf '%s\n' 'На VPS не найден Remna Node Setup. Сначала установите мастер по шагу 1 в README.' >&2; exit 127; fi"
             }
             $command += "; set -- $menuArgs"
-            if ($panelHost) {
-                $command += "; if $tool --supports-panel-source-host >/dev/null 2>&1; then set -- `"`$@`" $panelHost; fi"
+            $command += "; supports() { if [ -x $tool ]; then $tool `"`$1`"; else sudo $tool `"`$1`"; fi; }"
+            if (-not [string]::IsNullOrEmpty($panel)) {
+                $basicArgs = "__ssh-menu $ticket"
+                if ($previous) { $basicArgs += " $previous" }
+                $command += "; if ! supports --supports-panel-probe >/dev/null 2>&1; then set -- $basicArgs"
+                if ($panelHost) {
+                    $command += "; elif supports --supports-panel-source-host >/dev/null 2>&1; then set -- `"`$@`" $panelHost"
+                }
+                $command += "; fi"
+            }
+            if (-not $previous) {
+                $command += "; if ! supports --supports-ssh-menu >/dev/null 2>&1; then set --; fi"
             }
             $command += "; if [ `"`$(id -u)`" -eq 0 ]; then exec $tool `"`$@`"; else exec sudo $tool `"`$@`"; fi"
 

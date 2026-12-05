@@ -136,6 +136,7 @@ self_test() {
     done
     [[ -r $PROJECT_DIR/lib/secret-input.py ]] || { fail 'Модуль ввода ключа отсутствует.'; return 1; }
     [[ -r $PROJECT_DIR/lib/selfsteal-dns.py ]] || { fail 'Модуль проверки DNS отсутствует.'; return 1; }
+    [[ -r $PROJECT_DIR/lib/ufw-panel.py ]] || { fail 'Модуль проверки доступа панели через UFW отсутствует.'; return 1; }
     [[ -r $PROJECT_DIR/lib/port-probe.py ]] || { fail 'Модуль сетевой проверки отсутствует.'; return 1; }
     [[ -r $PROJECT_DIR/lib/splash.py ]] || { fail 'Модуль заставки отсутствует.'; return 1; }
     if command -v python3 >/dev/null 2>&1; then

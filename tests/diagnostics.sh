@@ -69,6 +69,9 @@ _updates_github_tag() { printf 'v9.9.9\n'; }
 _node_latest_tag() { printf 'v3.9.0\n'; }
 apt_installed_version() { return 1; }
 timedatectl() { printf 'yes\n'; }
+_node_owned_config() { return 1; }
+[[ $(_updates_print_row мастер 1.3.12 v1.3.11) == *'установлена новее' ]]
+[[ $(_updates_print_row мастер 1.3.9 v1.3.11) == *'↑ есть обновление' ]]
 versions_out=$(show_versions)
 grep -Fq 'remna-node-setup' <<< "$versions_out"
 grep -Fq 'Remnawave Node / Xray' <<< "$versions_out"

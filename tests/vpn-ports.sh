@@ -72,6 +72,20 @@ ufw() {
     esac
 }
 
+iptables() {
+    if [[ -n ${test_chain:-} ]]; then printf '%s\n' "$test_chain"; return; fi
+    printf '%s\n' '-A ufw-user-input -s 192.0.2.3/32 -p tcp -m tcp --dport 3003 -j ACCEPT'
+    if grep -Eq '^(prepend deny in proto tcp to any port 3003|deny in proto tcp from 0.0.0.0/0 to any port 3003)' "$log"; then
+        printf '%s\n' '-A ufw-user-input -p tcp -m tcp --dport 3003 -j DROP'
+    fi
+}
+ip6tables() {
+    printf '%s\n' '-A ufw6-user-input -s 2001:db8::3/128 -p tcp -m tcp --dport 3003 -j ACCEPT'
+    if grep -Eq '^(prepend deny in proto tcp to any port 3003|deny in proto tcp from ::/0 to any port 3003)' "$log"; then
+        printf '%s\n' '-A ufw6-user-input -p tcp -m tcp --dport 3003 -j DROP'
+    fi
+}
+
 traffic_guard_firewall_active() { [[ $MOCK_TRAFFIC_GUARD == yes ]]; }
 systemctl() {
     printf '%s\n' "$*" >> "$log"
@@ -120,13 +134,28 @@ security_apply
 if security_allow_vpn_ports '9445/tcp' > /dev/null 2>&1; then exit 1; fi
 grep -Fqx -- '--force delete 5' "$log"
 grep -Fqx -- '--force delete 2' "$log"
-grep -Fqx 'prepend deny in proto tcp to any port 3003 comment remna-node-setup:node' "$log"
+grep -Fqx 'deny in proto tcp from 0.0.0.0/0 to any port 3003 comment remna-node-setup:node' "$log"
+grep -Fqx 'deny in proto tcp from ::/0 to any port 3003 comment remna-node-setup:node' "$log"
 grep -Fqx 'prepend allow in proto tcp from 192.0.2.3 to any port 3003 comment remna-node-setup:panel' "$log"
 grep -Fqx 'prepend allow in proto tcp from 2001:db8::3 to any port 3003 comment remna-node-setup:panel' "$log"
 grep -Fqx 'prepend allow in proto tcp to any port 80 comment remna-node-setup:acme' "$log"
 grep -Fqx 'allow in proto tcp to any port 9443 comment remna-node-setup:vpn' "$log"
 grep -Fqx 'allow in proto udp to any port 2443 comment remna-node-setup:vpn' "$log"
 if grep -Eq -- 'delete 3|port (443|2202|8443|9444|9445) |--force enable|default deny' "$log"; then exit 1; fi
+
+(
+    allowed='-A ufw-user-input -s 192.0.2.3/32 -p tcp -m tcp --dport 3003 -j ACCEPT'
+    denied='-A ufw-user-input -p tcp -m tcp --dport 3003 -j DROP'
+    public='-A ufw-user-input -p tcp -m tcp --dport 3003 -j ACCEPT'
+    test_chain=$(printf '%s\n' "$denied" "$allowed")
+    if security_panel_policy 4 > /dev/null 2>&1; then exit 1; fi
+    test_chain=$(printf '%s\n' "$public" "$allowed" "$denied")
+    if security_panel_policy 4 > /dev/null 2>&1; then exit 1; fi
+    test_chain=$(printf '%s\n' "$allowed" "$denied" "$public")
+    [[ $(security_panel_policy 4) == protected ]]
+    test_chain=$allowed
+    [[ $(security_panel_policy 4) == needs-deny ]]
+)
 
 mkdir -p "$STATE_DIR/traffic-guard"
 printf '0.0.5\n' > "$STATE_DIR/traffic-guard/version"
@@ -168,6 +197,16 @@ grep -Fqx -- '--force delete allow 443/tcp comment remna-node-setup:vpn' "$log"
 grep -Fqx -- '--force delete deny 8444/tcp comment remna-node-setup:vpn-closed' "$log"
 grep -Fqx -- '--force delete allow from 2001:db8::3 to any port 3003 proto tcp comment remna-node-setup:panel' "$log"
 if grep -Fq 'delete allow 8443/tcp' "$log"; then exit 1; fi
+
+(
+    NODE_PORT=
+    : > "$log"
+    security_remove_managed_ufw_rules
+    if grep -Fq 'delete allow from' "$log"; then exit 1; fi
+    MOCK_UFW_STATE=active
+    MOCK_UFW_EFFECTIVE=$'3003/tcp ALLOW IN 192.0.2.3\n3003/tcp (v6) ALLOW IN 2001:db8::3\n3003/tcp ALLOW IN Anywhere\n3003/tcp ALLOW IN 192.0.2.0/24'
+    [[ $(security_ufw_panel_ips_for_port 3003) == '192.0.2.3 2001:db8::3' ]]
+)
 
 [[ $(security_os_updates_status) == 'Автоматические обновления системы настроены.' ]]
 MOCK_UPDATES_STATE=0

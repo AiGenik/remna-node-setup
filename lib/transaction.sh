@@ -25,6 +25,9 @@ path_snapshot() {
         if [[ -e $path || -L $path ]]; then
             mkdir -p -- "$dir/files${path%/*}" || return
             cp -a -- "$path" "$dir/files$path" || return
+            printf 'present %s\n' "$path" >> "$dir/paths" || return
+        else
+            printf 'absent %s\n' "$path" >> "$dir/paths" || return
         fi
     done
 }
@@ -34,7 +37,22 @@ path_restore() {
     shift
     for path in "$@"; do
         backup=$dir/files$path
+        if [[ -f $dir/paths ]]; then
+            if grep -Fxq -- "present $path" "$dir/paths"; then
+                [[ -e $backup || -L $backup ]] || { fail "В снимке отсутствует сохранённый файл $path."; return 1; }
+            elif ! grep -Fxq -- "absent $path" "$dir/paths"; then
+                continue
+            fi
+        fi
         if [[ ! -e $backup && ! -L $backup ]]; then
+            # Earlier releases did not record which paths they inspected.
+            # Missing optional files may never have been part of that snapshot.
+            if [[ ! -f $dir/paths ]]; then
+                case $path in
+                    "$CONFIG_DIR/host.json"|"$CONFIG_DIR/vpn-port.json"|/etc/nginx/sites-enabled/default|\
+                    /var/www/remna-node-setup/robots.txt|/var/www/remna-node-setup/favicon.svg) continue ;;
+                esac
+            fi
             rm -rf -- "$path" || return
             continue
         fi
@@ -71,12 +89,13 @@ has_scope() {
     [[ " $1 " == *" $2 "* ]]
 }
 
-capture_snapshot() {
+capture_snapshot() (
     local scope=$1 dir unit ufw_state ufw_boot origin
     if has_scope "$scope" network; then
         ufw_state=$(security_ufw_state) || { fail 'Не удалось надёжно определить состояние UFW. Сеть не изменена.'; return 1; }
     fi
     dir=$(mktemp -d "$BACKUP_DIR/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX") || return
+    trap 'rm -rf -- "$dir"' EXIT
     mkdir -- "$dir/files" || return
     if has_scope "$scope" config; then path_snapshot "$dir" "${SNAPSHOT_CONFIG[@]}" || return; fi
     if has_scope "$scope" node; then
@@ -121,8 +140,9 @@ capture_snapshot() {
         printf '%s\n' "$origin" > "$dir/initiator-ssh" || return
     fi
     printf '%s\n' "$scope" > "$dir/scopes" || return
-    printf '%s\n' "${dir##*/}"
-}
+    printf '%s\n' "${dir##*/}" || return
+    trap - EXIT
+)
 
 restore_service() {
     local unit=$1 was_active=$2 was_enabled=$3 errors=0
@@ -237,6 +257,14 @@ restore_snapshot() {
         if [[ -r $dir/node-runtime ]]; then
             node_state=$(< "$dir/node-runtime")
             [[ $node_state =~ ^(running|stopped|missing)$ ]] || return 1
+        elif [[ ! -f $dir/files$NODE_DIR/compose.yaml ]]; then
+            # Early versions had no node-runtime file. A pre-install snapshot
+            # has neither a Compose file nor a managed container to restart.
+            node_state=missing
+        fi
+        if [[ $node_state != missing ]] && ! _node_owned_config "$dir/files$NODE_DIR/compose.yaml"; then
+            fail 'В снимке отсутствует управляемый Compose для сохранённого контейнера.'
+            return 1
         fi
         if has_scope "$scope" network; then
             restore_step 'безопасную остановку нового порта ноды' \

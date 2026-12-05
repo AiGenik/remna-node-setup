@@ -18,17 +18,18 @@ _i_ensure_path() {
     else
         rc="$HOME/.profile"
     fi
-    if [[ ! -f $rc ]] || ! grep -Fq '.local/bin' "$rc" 2>/dev/null; then
-        printf '\n# Remna Node Setup (remna-ssh / rns)\n%s\n' "$line" >> "$rc" 2>/dev/null || :
+    if [[ ! -f $rc ]] || ! grep -Fxq "$line" "$rc" 2>/dev/null; then
+        printf '\n# Remna Node Setup (remna-ssh / rns)\n%s\n' "$line" >> "$rc" || return 1
     fi
     export PATH="$bin_dir:$PATH"
 }
 
-main() {
-    local tmp mode=auto
+main() (
+    local tmp arg mode=auto
+    local -a launch=()
     for arg in "$@"; do
         case "$arg" in
-            --client|--panel|-p|--bootstrap) mode=client; break ;;
+            --client|--panel|-p|--port|--bootstrap) mode=client ;;
         esac
     done
     if [[ $mode == auto ]]; then
@@ -46,18 +47,15 @@ main() {
     if [[ $mode == client ]]; then
         bash "$tmp" --client
         _i_ensure_path "$HOME/.local/bin"
-        if [[ ! -t 0 && -r /dev/tty ]]; then
-            exec "$HOME/.local/bin/remna-ssh" "$@" </dev/tty
-        else
-            exec "$HOME/.local/bin/remna-ssh" "$@"
-        fi
+        launch=("$HOME/.local/bin/remna-ssh" "$@")
     else
-        if [[ ! -t 0 && -r /dev/tty ]]; then
-            bash "$tmp" "$@" </dev/tty
-        else
-            bash "$tmp" "$@"
-        fi
+        launch=(bash "$tmp" "$@")
     fi
-}
+    if [[ ! -t 0 ]] && ( : </dev/tty ) 2>/dev/null; then
+        "${launch[@]}" </dev/tty
+    else
+        "${launch[@]}"
+    fi
+)
 
 main "$@"

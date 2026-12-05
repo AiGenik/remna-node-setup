@@ -51,6 +51,7 @@ apt_install_missing() { :; }
 has_scope() { [[ " $1 " == *" $2 "* ]]; }
 release_wait_for_apt() { :; }
 security_ufw_active() { return 1; }
+_node_owned_config() { return 1; }
 _node_external_inspect() { return 1; }
 get_admin_ip() { ADMIN_IP=198.51.100.8; }
 detect_ssh_port() { printf '2202\n'; }
@@ -79,6 +80,7 @@ node_prepare_image() {
 node_apply() { [[ $EXPECTED_MODE != host-only ]]; }
 node_prepare_docker() { printf 'TEST-DOCKER\n'; }
 bbr_apply() { printf 'TEST-BBR\n'; }
+bbr_active() { return 0; }
 psiphon_is_managed() { return 1; }
 _psiphon_existing_install() { return 1; }
 _psiphon_default_port() { printf '1080\n'; }
@@ -88,7 +90,7 @@ _psiphon_install() {
     [[ ${FAIL_PSIPHON:-no} != yes ]]
 }
 ipv6_apply() { :; }
-auto_update_configure() { printf 'TEST-AUTO-UPDATE\n'; }
+auto_update_configure() { printf 'TEST-AUTO-UPDATE\n'; [[ ${FAIL_AUTO_UPDATE:-no} != yes ]]; }
 auto_update_enabled() { return 1; }
 prepare_security() { [[ $EXPECTED_MODE == full || $EXPECTED_MODE == protection-only ]]; }
 security_apply_current() { [[ $EXPECTED_MODE == full || $EXPECTED_MODE == protection-only ]]; }
@@ -429,6 +431,15 @@ assert psiphon_failed.returncode == 1
 assert "TEST-APPLIED" in psiphon_failed.stdout and "TEST-PSIPHON" in psiphon_failed.stdout
 assert "Повторите настройку Gemini" in psiphon_failed.stderr
 assert "Сеть ждёт подтверждения SSH" in psiphon_failed.stdout
+
+auto_failed = subprocess.run(
+    ["bash", "-c", FIXTURE, "ui-test", "install_wizard"],
+    cwd=ROOT, env={**ENV, "EXPECTED_WEBSERVER": "nginx", "EXPECTED_MODE": "full", "FAIL_AUTO_UPDATE": "yes"},
+    input="\n".join([*base_inputs, "n", "y", *network_inputs]), capture_output=True, text=True,
+)
+assert auto_failed.returncode == 1 and "TEST-APPLIED" in auto_failed.stdout
+assert "Не удалось включить автообновления" in auto_failed.stderr
+assert "Установка завершена" not in auto_failed.stdout
 
 def accept_minimal_install(terminal):
     terminal.expect("Номер пункта →")

@@ -63,7 +63,7 @@ update_combined_network() {
 
 apply_combined_updates() (
     local mode=$1 result=$2 plan='' effects='' pending_packages='' guard_stage='' pending_guard=''
-    local configured=no ufw_state=inactive
+    local configured=no ufw_state=inactive apt_plan_ok=yes
     if [[ -e $CONFIG_DIR/node.json ]]; then
         load_config || { fail 'Не удалось прочитать настройки ноды.'; return 1; }
         configured=yes
@@ -72,7 +72,9 @@ apply_combined_updates() (
         configured=yes
     fi
     if ! plan=$(system_package_update_plan); then
+        warn 'Не удалось проверить обновления пакетов APT.'
         result=1
+        apt_plan_ok=no
         plan=
     fi
     if [[ $mode == auto && -n $plan ]]; then
@@ -104,18 +106,18 @@ apply_combined_updates() (
                     ;;
             esac
         fi
-    else
+    elif [[ $apt_plan_ok == yes ]]; then
         info 'Для выбранных пакетов APT обновлений нет.'
     fi
 
-    if [[ $configured == yes && -n $NODE_PORT ]]; then
+    if [[ -f $CONFIG_DIR/node.json && -n $NODE_PORT ]] && _node_owned_config; then
         if [[ $mode == auto ]] && ! node_verify; then
             warn 'Нода недоступна. Автообновление ноды пропущено.'
         else
             update_node if-needed || result=1
         fi
-    elif [[ $mode == manual ]] && declare -F _node_external_inspect >/dev/null && ! _node_owned_config && _node_external_inspect; then
-        info "Внешняя нода (${_NODE_EXT_DIR:-/opt/remnanode}) сохранена без перезаписи."
+    elif [[ $mode == manual ]] && { [[ -f $CONFIG_DIR/node.json ]] || _node_external_inspect; }; then
+        update_node if-needed || result=1
     fi
     if psiphon_is_managed; then
         psiphon_update || result=1
@@ -197,8 +199,14 @@ _updates_print_row() {
             status='онлайн недоступно'
         elif [[ ${current#v} == "${latest#v}" ]]; then
             status='✓ актуален'
+        elif [[ ${current#v} =~ ^[0-9]+([.][0-9]+)*$ && ${latest#v} =~ ^[0-9]+([.][0-9]+)*$ ]]; then
+            if dpkg --compare-versions "${current#v}" gt "${latest#v}"; then
+                status='установлена новее'
+            else
+                status='↑ есть обновление'
+            fi
         else
-            status='↑ есть обновление'
+            status='версия не сопоставлена'
         fi
     fi
     printf '  %s %s %s %s\n' \
@@ -221,7 +229,7 @@ show_versions() {
     tool_cur=$(version_get version 2>/dev/null || printf 'неизвестно')
     tool_lat=$(_updates_github_tag "$repo" 2>/dev/null || printf 'недоступно')
 
-    if [[ -n ${NODE_DIR:-} && -f $NODE_DIR/compose.yaml ]]; then
+    if [[ -n ${NODE_DIR:-} ]] && _node_owned_config; then
         node_img=$(jq -er '.services.remnanode.image // empty' "$NODE_DIR/compose.yaml" 2>/dev/null || :)
         node_cur=$(_node_pinned_image_version "$node_img" 2>/dev/null || :)
         if [[ -z $node_cur ]]; then
@@ -274,16 +282,17 @@ show_versions() {
         pkg_cur=$(apt_installed_version "$pkg" 2>/dev/null || :)
         [[ -n $pkg_cur ]] || continue
         pkg_lat=$(LC_ALL=C apt-cache policy "$pkg" 2>/dev/null | awk '$1 == "Candidate:" {print $2; exit}') || pkg_lat=''
-        pkg_cur=${pkg_cur%%+*}
-        pkg_cur=${pkg_cur#*:}
-        pkg_lat=${pkg_lat%%+*}
-        pkg_lat=${pkg_lat#*:}
-        pkg_status=''
         if [[ -z $pkg_lat || $pkg_lat == '(none)' ]]; then
             pkg_lat='-'
             pkg_status='нет кеша apt'
+        elif dpkg --compare-versions "$pkg_cur" lt "$pkg_lat"; then
+            pkg_status='↑ есть обновление'
+        elif dpkg --compare-versions "$pkg_cur" gt "$pkg_lat"; then
+            pkg_status='установлена новее'
+        else
+            pkg_status='✓ актуален'
         fi
-        _updates_print_row "$pkg" "${pkg_cur:0:18}" "${pkg_lat:0:18}" "$pkg_status"
+        _updates_print_row "$pkg" "$pkg_cur" "$pkg_lat" "$pkg_status"
     done
     if command -v timedatectl >/dev/null 2>&1; then
         printf '\n'

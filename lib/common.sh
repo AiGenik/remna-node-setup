@@ -30,7 +30,13 @@ active() {
 }
 
 enabled() {
-    if systemctl is-enabled --quiet "$1"; then printf 'yes\n'; else printf 'no\n'; fi
+    local load_state
+    load_state=$(systemctl show -p LoadState --value "$1") || return
+    if [[ $load_state != not-found ]] && systemctl is-enabled --quiet "$1"; then
+        printf 'yes\n'
+    else
+        printf 'no\n'
+    fi
 }
 
 apt_install_missing() {

@@ -213,9 +213,33 @@ def test_installer(shell_exe, fixture):
         assert (bin_dir / "remna-ssh.cmd").is_file()
         assert (bin_dir / "rns.cmd").is_file()
 
-        cmd_res = subprocess.run(["cmd.exe", "/c", str(bin_dir / "rns.cmd"), "--help"], capture_output=True, timeout=15)
-        assert cmd_res.returncode == 0, cmd_res
-        assert b"remna-ssh" in cmd_res.stdout
+        if sys.platform == "win32":
+            cmd_res = subprocess.run(["cmd.exe", "/c", str(bin_dir / "rns.cmd"), "--help"], capture_output=True, timeout=15)
+            assert cmd_res.returncode == 0, cmd_res
+            assert b"remna-ssh" in cmd_res.stdout
+
+        alias = bin_dir / "rns.cmd"
+        canonical = bin_dir / "remna-ssh.cmd"
+        shim = alias.read_bytes()
+        reinstall_args = ["-File", str(ROOT / "i.ps1"), "--client"]
+        repeat = run_ps(shell_exe, reinstall_args, env=env)
+        assert repeat.returncode == 0 and "(коротко: rns)".encode() in repeat.stdout
+        assert alias.read_bytes() == canonical.read_bytes() == shim
+        foreign = b"@echo custom command\r\n"
+        alias.write_bytes(foreign)
+        for directory in (False, True):
+            if directory:
+                alias.unlink()
+                alias.mkdir()
+            repeat = run_ps(shell_exe, reinstall_args, env=env)
+            output = repeat.stdout.decode("utf-8", "replace")
+            assert repeat.returncode == 0, (repeat.stdout, repeat.stderr)
+            assert "коротко: rns" not in output and str(canonical) in output
+            assert alias.is_dir() if directory else alias.read_bytes() == foreign
+            assert canonical.read_bytes() == shim
+            if sys.platform == "win32":
+                result = subprocess.run(["cmd.exe", "/c", str(canonical), "--help"], capture_output=True, timeout=15)
+                assert result.returncode == 0 and b"remna-ssh" in result.stdout, result
 
         # Simulate iex invocation (irm ... | iex style with --client)
         iex_bin = fixture / f"iex-{Path(shell_exe).stem}"

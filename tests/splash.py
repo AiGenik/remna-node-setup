@@ -234,18 +234,24 @@ for label, extra_env, extra_args, size in (
     assert (lflag & termios.ECHO) and (lflag & termios.ICANON)
 
 # 6. Entrypoint --demo-intro, --no-intro, and REMNA_NO_INTRO=1 in real PTY.
-rc, out, lflag, _ = run_pty(
-    [str(ENTRYPOINT), "--demo-intro"],
-    on_output=lambda master, _proc, buf: (os.write(master, b"q") or True) if b"\x1b[38;2;" in buf else False,
-    timeout=4.0,
-)
-assert rc == 0, rc
-assert b"\x1b[38;2;" in out and b"\x1b[?1049h" in out and b"\x1b[?1049l" in out and b"\x1b[?25h" in out
-assert (lflag & termios.ECHO) and (lflag & termios.ICANON)
+# Exercise the unsupported-host preview even when the suite runs as root on a VPS.
+with tempfile.TemporaryDirectory() as tmpdir:
+    uname = Path(tmpdir) / "uname"
+    uname.write_text("#!/bin/sh\nprintf 'unsupported-architecture\\n'\n")
+    uname.chmod(0o755)
+    preview_env = clean_tty_env(PATH=tmpdir + os.pathsep + os.environ["PATH"])
+    rc, out, lflag, _ = run_pty(
+        [str(ENTRYPOINT), "--demo-intro"],
+        on_output=lambda master, _proc, buf: (os.write(master, b"q") or True) if b"\x1b[38;2;" in buf else False,
+        timeout=4.0, env=preview_env,
+    )
+    assert rc == 0, rc
+    assert b"\x1b[38;2;" in out and b"\x1b[?1049h" in out and b"\x1b[?1049l" in out and b"\x1b[?25h" in out
+    assert (lflag & termios.ECHO) and (lflag & termios.ICANON)
 
-rc, out, lflag, _ = run_pty([str(ENTRYPOINT), "--demo-intro", "--no-intro"], timeout=2.0)
-assert rc != 0  # Proceeds to ensure_host without playing splash on non-Ubuntu/non-root host.
-assert b"\x1b[38;2;" not in out and b"\x1b[?1049h" not in out
+    rc, out, lflag, _ = run_pty([str(ENTRYPOINT), "--demo-intro", "--no-intro"], timeout=2.0, env=preview_env)
+    assert rc != 0   # The installer rejects the unsupported host.
+    assert b"\x1b[38;2;" not in out and b"\x1b[?1049h" not in out
 
 rc, out, lflag, _ = run_pty(
     [str(ENTRYPOINT), "--no-intro", "--version"],
