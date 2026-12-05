@@ -25,6 +25,69 @@ ui_init
 UI_INTERACTIVE=yes
 UI_CLEAR=no
 
+# shellcheck disable=SC2317 # The menu calls these fixture functions from sourced modules.
+(
+    rc=2 managed=yes pending=no busy=no saved='CA,DE,NL' pool_changed=no
+    _psiphon_environment="$fixture/check-env"
+    printf 'EGRESS_REGION=CA\n' > "$_psiphon_environment"
+    psiphon_check_gemini() { return "$rc"; }
+    psiphon_is_managed() { [[ $managed == yes ]]; }
+    _psiphon_settings_region() { printf '%s\n' "$saved"; }
+    psiphon_active_port() { echo 1081; }
+    release_acquire_lock() {
+        [[ $busy == no ]] || return 1
+        if [[ $pool_changed == yes ]]; then sed -i '/^REGION_POOL=/d' "$_psiphon_environment"; fi
+        echo locked > "$fixture/menu-lock"
+    }
+    require_no_pending() { [[ $pending == no ]]; }
+    psiphon_apply_settings() {
+        [[ -s "$fixture/menu-lock" ]] && printf '%s %s\n' "$@" > "$fixture/changed-region"
+    }
+    check_rejected() {
+        local expected=$1 input=$2 status=0
+        psiphon_check_menu <<< "$input" >"$fixture/screen" 2>"$fixture/prompt" || status=$?
+        [[ $status == "$expected" && ! -e $fixture/changed-region ]]
+    }
+    for rc in 0 1 3 4; do
+        check_rejected "$rc" $'y\nNL'
+        [[ ! -s $fixture/prompt ]]
+    done
+    rc=2 managed=no
+    check_rejected 2 $'y\nNL'
+    [[ ! -s $fixture/prompt ]]
+    managed=yes
+    check_rejected 2 ''
+    grep -Fq 'на DE и повторить проверку Gemini? [y/N]' "$fixture/prompt"
+    grep -Fq 'настройки Psiphon сохранены' "$fixture/screen"
+    busy=yes
+    check_rejected 1 $'y\nNL'
+    busy=no pending=yes
+    check_rejected 1 $'y\nNL'
+    pending=no
+    psiphon_check_menu <<< 'y' >"$fixture/screen" 2>"$fixture/prompt"
+    [[ $(<"$fixture/changed-region") == 'DE,NL,CA 1081' ]]
+    rm "$fixture/changed-region"
+    saved=CA
+    printf "REGION_POOL='ZZ CA fi NL FI'\n" >> "$_psiphon_environment"
+    psiphon_check_menu <<< 'y' >"$fixture/screen" 2>"$fixture/prompt"
+    grep -Fq 'на FI и повторить' "$fixture/prompt"
+    [[ $(<"$fixture/changed-region") == 'FI,NL,CA 1081' ]]
+    rm "$fixture/changed-region"
+    pool_changed=yes
+    check_rejected 1 'y'
+    grep -Fq 'Настройки Psiphon изменились' "$fixture/prompt"
+    pool_changed=no
+    export SAMPLE_REGION=FI
+    printf 'REGION_POOL="%s"\n' "\$SAMPLE_REGION" >> "$_psiphon_environment"
+    psiphon_check_menu <<< $'y\nauto\nCA\nNL,DE\nnl' >"$fixture/screen" 2>"$fixture/prompt"
+    [[ $(<"$fixture/changed-region") == 'NL 1081' ]]
+    # Even on a terminal the CLI command performs only the probe.
+    rm "$fixture/changed-region"
+    command_rc=0
+    dispatch psiphon check <<< $'y\nNL' >"$fixture/screen" 2>"$fixture/prompt" || command_rc=$?
+    [[ $command_rc == 2 && ! -s $fixture/prompt && ! -e $fixture/changed-region ]]
+)
+
 # Menu positions and expected terminal handlers are independent of MENU_ACTIONS.
 cases=(
     '1|install_wizard' '4|standalone_port_preflight' '7|guide'
@@ -33,6 +96,7 @@ cases=(
     '2.7|configure_traffic_guard' '2.8|psiphon_configure' '2.9|profile'
     '2.10|repair_security_boot' '2.11|profile-ru'
     '3.1|status_all' '3.2|doctor' '3.3|audit_live' '3.4|check_dns' '3.5|node_logs'
+    '3.6|psiphon_check_menu'
     '5.1|show_versions' '5.2|update_all manual' '5.3|update_node force'
     '5.4|psiphon_update_action' '5.5|configure_traffic_guard' '5.6|update_system_packages'
     '5.7|release_update' '5.8|release_rollback' '5.9|auto_update_configure'

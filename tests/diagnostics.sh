@@ -91,32 +91,36 @@ fail2ban-client() {
     esac
 }
 certbot() { return 0; }
-ss() { printf 'LISTEN 0 128 127.0.0.1:1080 0.0.0.0:*\n'; }
+gemini_port=1081
+gemini_result=0
+psiphon_active_port() { [[ -n $gemini_port ]] && printf '%s\n' "$gemini_port"; }
+psiphon_check_gemini() {
+    [[ $1 == "$gemini_port" ]] || return 1
+    printf '%s\n' "$1" >> "$fixture/gemini-calls"
+    return "$gemini_result"
+}
 curl() {
     case "$*" in
         *api.ipify.org*) printf '198.51.100.77\n' ;;
         *) printf '200\n' ;;
     esac
 }
-export PSIPHON_GEMINI_CHECK_BIN="$fixture/mock-gemini-check"
-cat > "$PSIPHON_GEMINI_CHECK_BIN" <<'GEM'
-#!/usr/bin/env bash
-printf '%s\n' 'ok — Gemini replies, and places this exit in Canada'
-GEM
-chmod +x "$PSIPHON_GEMINI_CHECK_BIN"
 audit_out=$(audit_live)
 grep -Fq 'iptables-multiport[blocktype=DROP]' <<< "$audit_out"
 if grep -Fq 'Invalid command' <<< "$audit_out"; then exit 1; fi
 grep -Fq 'Certbot dry-run' <<< "$audit_out"
 grep -Fq '198.51.100.77' <<< "$audit_out"
-grep -Fq 'сообщение отправлено и ответ получен' <<< "$audit_out"
+[[ $(< "$fixture/gemini-calls") == 1081 ]]
 grep -Fq 'YouTube прямой выход' <<< "$audit_out"
 
-cat > "$PSIPHON_GEMINI_CHECK_BIN" <<'GEM'
-#!/usr/bin/env bash
-printf '%s\n' 'CAPTCHA — Google sends a browser on this exit to /sorry'
-exit 3
-GEM
+# An HTTP 200 from curl cannot turn a failed message probe into a successful audit.
+gemini_result=2
 if audit_live >/dev/null 2>&1; then exit 1; fi
+[[ $(wc -l < "$fixture/gemini-calls") -eq 2 ]]
+
+gemini_port=''
+audit_out=$(audit_live)
+grep -Fq 'Проверка Gemini пропущена' <<< "$audit_out"
+[[ $(wc -l < "$fixture/gemini-calls") -eq 2 ]]
 
 printf '%s\n' 'Проверены диагностика DNS, Certbot, TrafficGuard, аудит, версии и состав снимка.'

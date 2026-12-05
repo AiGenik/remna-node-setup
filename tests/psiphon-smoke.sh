@@ -18,6 +18,57 @@ psiphon_outbound 1080 | jq -e '
     .tag == "psiphon-out" and .protocol == "socks" and
     .settings == {address:"127.0.0.1",port:1080}' >/dev/null
 
+(
+    _psiphon_gemini_check="$fixture/gemini-check"
+    printf 'SOCKS_PORT=1081\nEGRESS_REGION=NL\n' > "$_psiphon_environment"
+    psiphon_active_port() { echo 1081; }
+    _psiphon_socks_ready() { [[ $1 == 1081 ]]; }
+    systemctl() { return 1; }
+    cat > "$_psiphon_gemini_check" <<'PROBE'
+#!/bin/sh
+[ -z "$NO_PROXY$no_proxy" ] || exit 7
+printf '%s\n' "$TEST_GEMINI_OUTPUT"
+exit "$TEST_GEMINI_STATUS"
+PROBE
+    chmod +x "$_psiphon_gemini_check"
+    export NO_PROXY='*' no_proxy='*' TEST_GEMINI_OUTPUT TEST_GEMINI_STATUS
+    check_result() {
+        local expected=$1 result=0
+        TEST_GEMINI_STATUS=$2 TEST_GEMINI_OUTPUT=$3
+        rm -f "$STATE_DIR/gemini-check.lock"
+        psiphon_check_gemini >/dev/null 2>&1 || result=$?
+        [[ $result == "$expected" ]]
+    }
+    check_result 0 0 'ok — Gemini replies, and places this exit in Amsterdam'
+    if psiphon_check_gemini >"$fixture/repeat" 2>&1; then exit 1; fi
+    grep -Fq 'Новый запрос не отправлен' "$fixture/repeat"
+    (
+        exec 8>>"$STATE_DIR/gemini-check.lock"
+        flock -n 8
+        if psiphon_check_gemini 1081 configure >"$fixture/repeat" 2>&1; then exit 1; fi
+        grep -Fq 'Проверка Gemini уже выполняется' "$fixture/repeat"
+    )
+    check_result 4 0 'HTTP 200'
+    check_result 4 0 ''
+    check_result 3 3 'CAPTCHA'
+    check_result 3 2 'inconclusive (StreamGenerate sent to /sorry)'
+    check_result 3 2 'inconclusive (page answered 429, without the session fields)'
+    if psiphon_check_gemini 1081 configure >"$fixture/repeat" 2>&1; then exit 1; fi
+    grep -Fq 'Пауза между проверками' "$fixture/repeat"
+    check_result 1 1 'REFUSED — Gemini declines this exit'
+    check_result 2 2 'inconclusive (no reply)'
+    check_result 2 124 ''
+    check_result 4 2 'inconclusive (page answered 200, without the session fields)'
+    systemctl() { return 0; }
+    check_result 4 0 'ok — Gemini replies, and places this exit in Amsterdam'
+    systemctl() { return 1; }
+    _psiphon_socks_ready() { return 1; }
+    check_result 2 0 'ok — Gemini replies, and places this exit in Amsterdam'
+    rm "$_psiphon_gemini_check"
+    check_result 4 0 ''
+)
+rm -f -- "$_psiphon_environment"
+
 cat > "$fixture/upstream.sh" <<'SCRIPT'
 cat <<'RUN'
 rm -f "$cfg.new"
@@ -62,6 +113,7 @@ active() { printf '%s\n' "$test_running"; }
 enabled() { printf '%s\n' "$test_running"; }
 _psiphon_install() { printf '%s %s\n' "$1" "$2" > "$fixture/install"; }
 _psiphon_verify() { return 0; }
+psiphon_check_gemini() { [[ $1 == 1081 ]] && return "${test_gemini_status:-0}"; }
 dpkg() { return 1; }
 
 test_managed=no test_running=yes
@@ -82,6 +134,7 @@ jq -n --arg image "$PSIPHON_IMAGE" --arg commit "$PSIPHON_UPSTREAM_COMMIT" '{
 }' > "$fixture/psiphon.json"
 psiphon_apply_settings DE 1081
 [[ ! -e $fixture/install ]]
+if test_gemini_status=3 psiphon_apply_settings DE 1081; then exit 1; fi
 psiphon_apply_settings NL 1081
 [[ $(< "$fixture/install") == 'NL 1081' ]]
 
@@ -121,6 +174,7 @@ if _psiphon_env_region 2>/dev/null; then exit 1; fi
     psiphon_select_settings
     [[ $PSIPHON_REGION == NL && $PSIPHON_PORT == 1081 ]]
     psiphon_apply_settings "$PSIPHON_REGION" "$PSIPHON_PORT"
+    if test_gemini_status=2 psiphon_apply_settings NL 1081; then exit 1; fi
     test_bind_local=no
     if psiphon_apply_settings NL 1081 >/dev/null 2>&1; then exit 1; fi
 )
@@ -220,6 +274,55 @@ resolved=$(_psiphon_prepare_source "$stage_v15" 2>/dev/null)
     grep -Fxq "disable $_psiphon_timer" "$fixture/rollback"
     grep -Fxq "restore $_psiphon_service yes yes" "$fixture/rollback"
     grep -Fxq "restore $_psiphon_timer yes no" "$fixture/rollback"
+)
+
+# Exercise the install transaction with a fixture tunnel and the real message
+# verdict. A failed initial install or region change must not publish its marker.
+# shellcheck disable=SC2317 # The installer's EXIT trap calls the rollback fixtures.
+(
+    # shellcheck source=lib/psiphon.sh
+    source "$PROJECT_DIR/lib/psiphon.sh"
+    STATE_DIR=$fixture/first-install
+    mkdir "$STATE_DIR"
+    _psiphon_environment=$STATE_DIR/environment
+    _psiphon_install_paths=("$_psiphon_environment")
+    _psiphon_gemini_check=$STATE_DIR/probe
+    export TEST_PSIPHON_ENV=$_psiphon_environment
+    cat > "$_psiphon_gemini_check" <<'PROBE'
+#!/bin/sh
+if grep -qx EGRESS_REGION=NL "$TEST_PSIPHON_ENV"; then
+    echo 'ok — Gemini replies, and places this exit in Amsterdam'
+else
+    echo CAPTCHA; exit 3
+fi
+PROBE
+    chmod +x "$_psiphon_gemini_check"
+    _psiphon_prepare_source() {
+        cat > "$1/install.sh" <<'INSTALLER'
+printf 'EGRESS_REGION=%s\nSOCKS_PORT=%s\n' "$2" "$4" > "$TEST_PSIPHON_ENV"
+INSTALLER
+        printf '1.4\t%s\t%s\n' "$mock_commit" "$PSIPHON_IMAGE"
+    }
+    _psiphon_docker_ready() { :; }
+    _psiphon_verify() { [[ $(_psiphon_env_region) == "$1" ]]; }
+    _psiphon_socks_ready() { [[ $1 == 1081 ]]; }
+    psiphon_is_managed() { [[ -f $STATE_DIR/psiphon.json ]]; }
+    _psiphon_existing_install() { return 1; }
+    ss() { :; }
+    dpkg() { command dpkg "$@"; }
+    path_snapshot() { if [[ -f $2 ]]; then cp "$2" "$1/before"; fi; }
+    path_restore() { if [[ -f $1/before ]]; then cp "$1/before" "$2"; else rm -f "$2"; fi; }
+    systemctl() { if [[ $1 == show ]]; then echo loaded; fi; }
+    _node_docker() { return 1; }
+    restore_service() { :; }
+    if _psiphon_install DE 1081; then exit 1; fi
+    [[ ! -e $_psiphon_environment && ! -e $STATE_DIR/psiphon.json ]]
+    # Simulate the end of the pause after Google's challenge.
+    printf '1 google\n' > "$STATE_DIR/gemini-check.lock"
+    _psiphon_install NL 1081
+    [[ $(jq -er .region "$STATE_DIR/psiphon.json") == NL ]]
+    if _psiphon_install DE 1081; then exit 1; fi
+    [[ $(_psiphon_env_region) == NL && $(jq -er .region "$STATE_DIR/psiphon.json") == NL ]]
 )
 
 printf '%s\n' 'psiphon-smoke OK'

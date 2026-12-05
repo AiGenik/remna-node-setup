@@ -538,6 +538,7 @@ MENU_ACTIONS=(
     'diagnostics|3|Живой тест: Gemini, YouTube и Certbot|audit'
     'diagnostics|4|Проверить DNS домена|dns'
     'diagnostics|5|Логи ноды|logs'
+    'diagnostics|6|Проверить ответ Gemini через Psiphon|psiphon check'
     'recovery|1|Сохранить снимок настроек|backup'
     'recovery|2|Восстановить снимок|restore'
     'recovery|3|Подтвердить сетевые настройки (SSH)|confirm'
@@ -702,6 +703,7 @@ show_menu() {
         result=0
         pause_mode=
         case "$page:$action" in
+            'diagnostics:psiphon check') psiphon_check_menu || result=$? ;;
             main:install|components:*)
                 pause_mode=main
                 _ui_dispatch_install "${command[@]}" || result=$?
