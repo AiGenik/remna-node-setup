@@ -60,7 +60,14 @@ PROBE
     check_result 4 0 'HTTP 200'
     check_result 4 0 ''
     check_result 3 3 'CAPTCHA'
+    jq -e '.last_check.verdict == "captcha"' "$history" >/dev/null
     check_result 3 2 'inconclusive (StreamGenerate sent to /sorry)'
+    jq -e '.last_check.verdict == "request_challenge"' "$history" >/dev/null
+    check_result 3 2 'inconclusive (page sent to /sorry without browser fingerprint)'
+    jq -e '.last_check.verdict == "page_challenge"' "$history" >/dev/null
+    check_result 4 2 'helper mentions /sorry or CAPTCHA in unrelated output'
+    check_result 3 2 'inconclusive (StreamGenerate answered 429)'
+    jq -e '.last_check.verdict == "rate_limited"' "$history" >/dev/null
     check_result 3 2 'inconclusive (page answered 429, without the session fields)'
     if psiphon_check_gemini 1081 configure >"$fixture/repeat" 2>&1; then exit 1; fi
     grep -Fq 'Пауза между проверками' "$fixture/repeat"

@@ -178,10 +178,10 @@ _psiphon_external_endpoint() {
 }
 
 _psiphon_verify() {
-    local region=${1%%,*} port=$2 image=$3 config actual
+    local region=${1%%,*} port=$2 image=$3 timer=${4:-} config actual
     systemctl is-active --quiet "$_psiphon_service" || return 1
     systemctl is-enabled --quiet "$_psiphon_timer" || return 1
-    systemctl is-active --quiet "$_psiphon_timer" || return 1
+    if [[ $timer != paused-timer ]]; then systemctl is-active --quiet "$_psiphon_timer" || return 1; fi
     _psiphon_port_bindings_ok "$port" || return 1
     [[ -f $_psiphon_environment && ! -L $_psiphon_environment ]] &&
         [[ $(stat -c '%u %a' -- "$_psiphon_environment") == '0 600' ]] || return 1
@@ -262,6 +262,8 @@ _psiphon_gemini_message() {
     case $1 in
         reply) echo 'Gemini ответил на тестовое сообщение.' ;;
         captcha) echo 'Google запросил проверку необычного трафика (CAPTCHA).' ;;
+        page_challenge) echo 'Запрос страницы обычным curl перенаправлен на /sorry.' ;;
+        request_challenge) echo 'Запрос сообщения Gemini перенаправлен на /sorry.' ;;
         rate_limited) echo 'Google ограничил частоту запросов (HTTP 429).' ;;
         refused) echo 'Gemini отклонил сообщение для этого выхода.' ;;
         no_reply) echo 'Туннель не получил ответ Gemini.' ;;
@@ -301,7 +303,7 @@ _psiphon_gemini_history() {
 
 psiphon_check_gemini() (
     local port=${1:-} mode=${2:-check} report=${3:-} region checked_region output status=0 verdict result message
-    local gate=$STATE_DIR/gemini-check.lock fd now deadline reason keep_deadline=no
+    local gate=$STATE_DIR/gemini-check.lock fd=${4:-} expected_ip=${5:-} now deadline reason keep_deadline=no
     if [[ -z $port ]]; then
         port=$(psiphon_active_port) || { warn 'Сначала настройте Psiphon в [2] → [8].'; return 4; }
     fi
@@ -309,11 +311,16 @@ psiphon_check_gemini() (
         warn 'Порт в настройках Psiphon не соответствует проверяемому туннелю.'
         return 4
     fi
-    if [[ ! -x $_psiphon_gemini_check ]]; then
+    if [[ ! -f $_psiphon_gemini_check || ! -x $_psiphon_gemini_check ]]; then
         warn 'В этой установке Psiphon отсутствует проверка ответов Gemini.'
         return 4
     fi
-    exec {fd}>>"$gate" || return 4
+    if [[ -z $fd ]]; then
+        exec {fd}>>"$gate" || return 4
+    elif ! [[ $fd =~ ^[0-9]+$ && $gate -ef /proc/self/fd/$fd ]]; then
+        fail 'Проверка Gemini потеряла блокировку.'
+        return 4
+    fi
     if ! flock -n "$fd"; then
         warn 'Проверка Gemini уже выполняется. Новый запрос не отправлен.'
         return 4
@@ -340,13 +347,26 @@ psiphon_check_gemini() (
     region=$(_psiphon_env_region) || { warn 'Не удалось прочитать регион Psiphon.'; return 4; }
     if [[ $keep_deadline == no ]]; then printf '%s check\n' "$((now + 60))" > "$gate" || return 4; fi
     info "Проверяю ответ Gemini через SOCKS5 127.0.0.1:$port (регион ${region:-auto}, ожидание до 3 минут)…"
+    local probe_stage adaptation=0
+    local -a probe=("$_psiphon_gemini_check")
+    probe_stage=$(mktemp -d "$STATE_DIR/.gemini-probe.XXXXXXXX") || return 4
+    trap 'rm -rf -- "$probe_stage"' EXIT
+    python3 "$PROJECT_DIR/lib/psiphon-gemini.py" "$_psiphon_gemini_check" "$probe_stage/check" || adaptation=$?
+    case $adaptation in
+        0) probe=(bash "$probe_stage/check") ;;
+        2) ;; # The installed helper uses a different layout.
+        *) warn 'Не удалось подготовить проверку Gemini.'; return 4 ;;
+    esac
     # Forward terminal signals to the inner timeout, which enforces the deadline for the whole probe group.
     output=$(NO_PROXY='' no_proxy='' timeout --foreground 0 \
-        timeout -k 5s 180s "$_psiphon_gemini_check" 2>&1) || status=$?
+        timeout -k 5s 180s "${probe[@]}" 2>&1) || status=$?
     case "$status:$output" in
         0:'ok — Gemini replies,'*) verdict=reply; result=0 ;;
-        3:*|2:*'/sorry'*|2:*CAPTCHA*) verdict=captcha; result=3 ;;
-        2:'inconclusive (page answered 429,'*) verdict=rate_limited; result=3 ;;
+        3:CAPTCHA*) verdict=captcha; result=3 ;;
+        2:'inconclusive (page sent to /sorry without browser fingerprint)'*) verdict=page_challenge; result=3 ;;
+        2:'inconclusive (StreamGenerate sent to /sorry)'*) verdict=request_challenge; result=3 ;;
+        2:'inconclusive (page answered 429,'*|2:'inconclusive (StreamGenerate answered 429)'*)
+            verdict=rate_limited; result=3 ;;
         1:REFUSED*) verdict=refused; result=1 ;;
         124:*|137:*|2:'inconclusive (no reply)'*|2:'inconclusive (page answered 000,'*|2:'inconclusive (page answered nothing,'*)
             verdict=no_reply; result=2 ;;
@@ -358,6 +378,10 @@ psiphon_check_gemini() (
     if ! checked_region=$(_psiphon_env_region) ||
        [[ $checked_region != "$region" || $(_psiphon_env_port) != "$port" ]]; then
         warn 'Во время проверки изменился выход Psiphon. Повторите проверку текущего туннеля.'
+        return 4
+    fi
+    if [[ -n $expected_ip && $(_psiphon_exit_ip "$port") != "$expected_ip" ]]; then
+        warn 'Во время проверки не удалось подтвердить прежний выходной IP Psiphon.'
         return 4
     fi
     _psiphon_save_gemini_result "$region" "$port" "$verdict" || warn 'Не удалось сохранить историю проверок Gemini.'
@@ -596,7 +620,7 @@ _psiphon_install() (
         bash "$stage/install.sh" --region "$region" --socks-port "$port" --bind-loopback \
         --bulk-test-mb 0 --impersonate --no-http --tunnel-pool 1 --image "$target_image" \
         > "$stage/install.log" 2>&1; then
-        warn 'Не удалось загрузить curl-impersonate для браузерной проверки капчи; повторяю установку без него.'
+        warn 'Установка с браузерной проверкой не завершилась. Повторяю без неё.'
         if ! env -u DOCKER_HOST -u DOCKER_CONTEXT -u BASH_ENV -u ENV -u NAME -u HTTP_PORT -u DEVICE_REGION \
             bash "$stage/install.sh" --region "$region" --socks-port "$port" --bind-loopback \
             --bulk-test-mb 0 --no-impersonate --no-http --tunnel-pool 1 --image "$target_image" \
@@ -851,34 +875,78 @@ _psiphon_menu_region_pool() {
 }
 
 psiphon_check_menu() (
-    local result=0 consent current active_region chosen='' port fallback regions question
-    local -a pool=()
+    local result=0 region consent
     psiphon_check_gemini '' check setup-result || result=$?
     case $result in
         21|22) ;;
-        3) info 'Настройки Psiphon доступны в [2] → [8].'; return "$result" ;;
+        3) info 'Действия с выходом Psiphon доступны в [3] → [7].'; return "$result" ;;
         *) return "$result" ;;
     esac
     if [[ ${UI_INTERACTIVE:-no} != yes ]] || ! psiphon_is_managed; then return "$result"; fi
+    region=$(_psiphon_env_region) || return 1
+    if [[ -z $region ]]; then
+        info 'В режиме auto страна не задана. Выбрать её можно в [3] → [7].'
+        return "$result"
+    fi
+    consent=$(yes_no "Переподключить Psiphon в $region и проверить IP и Gemini?" n) || return "$result"
+    [[ $consent == yes ]] || return "$result"
+    _psiphon_reconnect_menu "$region"
+)
+
+psiphon_connection_menu() (
+    local region choice
+    if ! psiphon_is_managed; then
+        fail 'Смена выхода доступна для Psiphon, настроенного мастером в [2] → [8].'
+        return 1
+    fi
+    region=$(_psiphon_env_region) || return 1
+    info "Текущий регион Psiphon · ${region:-auto}."
+    info 'На время переподключения сеансы через Psiphon прервутся.'
+    info '  [1] Сменить IP в текущем регионе'
+    info '  [2] Сменить регион Psiphon'
+    info '  [0] Назад'
+    while choice=$(prompt '  Действие →' 0); do
+        case $choice in
+            0|q|Q) return 0 ;;
+            1) _psiphon_reconnect_menu "$region"; return ;;
+            2) _psiphon_choose_region; return ;;
+            *) warn 'Выберите 1, 2 или 0.' ;;
+        esac
+    done
+)
+
+_psiphon_reconnect_menu() {
+    local region=$1 port result=0 consent
+    if [[ -z $region ]]; then
+        warn 'В режиме auto текущая страна не задана.'
+        result=5
+    else
+        port=$(psiphon_active_port) || return 1
+        (
+            release_acquire_lock nowait || return 1
+            require_no_pending || return 1
+            release_run_locked psiphon_reconnect_same_region "$region" "$port"
+        ) || result=$?
+        case $result in 3|5|21|22) ;; *) return "$result" ;; esac
+    fi
+    consent=$(yes_no 'Выбрать другой регион Psiphon?' n) || return "$result"
+    [[ $consent == yes ]] || return "$result"
+    _psiphon_choose_region
+}
+
+_psiphon_choose_region() (
+    local current active_region chosen port fallback regions suggested=''
+    local -a pool=()
     current=$(_psiphon_settings_region) || return 1
     active_region=$(_psiphon_env_region) || return 1
     port=$(psiphon_active_port) || return 1
     regions=$(_psiphon_menu_region_pool "$current") || return 1
     IFS=',' read -r -a pool <<< "$regions"
     for fallback in "${pool[@]}"; do
-        if [[ $fallback != "$active_region" ]]; then chosen=$fallback; break; fi
+        if [[ $fallback != "$active_region" ]]; then suggested=$fallback; break; fi
     done
-    info "Текущий регион Psiphon — ${active_region:-auto}."
-    question='Выбрать другой регион и повторить проверку Gemini?'
-    if [[ -n $chosen ]]; then question="Переключить Psiphon на $chosen и повторить проверку Gemini?"; fi
-    consent=$(yes_no "$question" n) || return "$result"
-    if [[ $consent != yes ]]; then
-        info 'Текущие настройки Psiphon сохранены.'
-        return "$result"
-    fi
-    if [[ -z $chosen ]]; then
-        chosen=$(wizard_input 'Новый регион Psiphon (код одной страны)' '' _psiphon_new_region "$active_region") || return "$result"
-    fi
+    chosen=$(wizard_input 'Новый регион Psiphon (код одной страны)' "$suggested" _psiphon_new_region "$active_region") ||
+        return 0
     release_acquire_lock nowait || return 1
     release_run_locked _psiphon_switch_checked_region "$current" "$active_region" "$regions" "$chosen" "$port"
 )

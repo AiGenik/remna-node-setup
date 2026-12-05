@@ -27,7 +27,7 @@ UI_CLEAR=no
 
 # shellcheck disable=SC2317 # The menu calls these fixture functions from sourced modules.
 (
-    rc=22 managed=yes pending=no busy=no saved='CA,DE,NL' pool_changed=no
+    rc=22 managed=yes pending=no busy=no saved='CA,DE,NL' pool_changed=no reconnect_result=5
     _psiphon_environment="$fixture/check-env"
     printf 'EGRESS_REGION=CA\n' > "$_psiphon_environment"
     psiphon_check_gemini() {
@@ -43,6 +43,18 @@ UI_CLEAR=no
         echo locked > "$fixture/menu-lock"
     }
     require_no_pending() { [[ $pending == no ]]; }
+    psiphon_reconnect_same_region() {
+        require_no_pending || return 1
+        [[ -s "$fixture/menu-lock" && $1 == CA && $2 == 1081 ]] || return 1
+        printf '%s\n' "$1 $2" >> "$fixture/reconnected"
+        return "$reconnect_result"
+    }
+    run_connection() {
+        local expected=$1 input=$2 status=0
+        rm -f -- "$fixture/changed-region" "$fixture/reconnected"
+        psiphon_connection_menu <<< "$input" >"$fixture/screen" 2>"$fixture/prompt" || status=$?
+        [[ $status == "$expected" ]]
+    }
     psiphon_apply_settings() {
         [[ -s "$fixture/menu-lock" && $3 == setup-result ]] && printf '%s %s\n' "$1" "$2" > "$fixture/changed-region"
     }
@@ -70,32 +82,58 @@ UI_CLEAR=no
     [[ ! -s $fixture/prompt ]]
     managed=yes
     check_rejected 22 ''
-    grep -Fq 'на DE и повторить проверку Gemini? [y/N]' "$fixture/prompt"
-    grep -Fq 'настройки Psiphon сохранены' "$fixture/screen"
+    grep -Fq 'Переподключить Psiphon в CA и проверить IP и Gemini?' "$fixture/prompt"
+    [[ ! -e $fixture/reconnected ]]
     busy=yes
-    check_rejected 1 $'y\nNL'
+    check_rejected 1 $'y\ny\n'
     busy=no pending=yes
-    check_rejected 1 $'y\nNL'
+    check_rejected 1 $'y\ny\n'
     pending=no rc=21
-    psiphon_check_menu <<< 'y' >"$fixture/screen" 2>"$fixture/prompt"
-    [[ $(<"$fixture/changed-region") == 'DE,NL,CA 1081' ]]
-    rm "$fixture/changed-region"
+    psiphon_check_menu <<< $'y\ny\n' >"$fixture/screen" 2>"$fixture/prompt"
+    [[ $(<"$fixture/reconnected") == 'CA 1081' && $(<"$fixture/changed-region") == 'DE,NL,CA 1081' ]]
+
+    reconnect_result=0
+    run_connection 0 '1'
+    [[ $(<"$fixture/reconnected") == 'CA 1081' && ! -e $fixture/changed-region ]]
+    if grep -Fq 'Выбрать другой регион' "$fixture/prompt"; then exit 1; fi
+    for reconnect_result in 3 5 21 22; do
+        run_connection "$reconnect_result" $'1\nn'
+        [[ -s $fixture/reconnected && ! -e $fixture/changed-region ]]
+        grep -Fq 'Выбрать другой регион' "$fixture/prompt"
+    done
+    reconnect_result=4
+    run_connection 4 $'1\ny'
+    [[ -s $fixture/reconnected && ! -e $fixture/changed-region ]]
+    if grep -Fq 'Выбрать другой регион' "$fixture/prompt"; then exit 1; fi
+    run_connection 0 $'2\nNL'
+    [[ ! -e $fixture/reconnected && $(<"$fixture/changed-region") == 'NL,CA,DE 1081' ]]
+    run_connection 0 0
+    [[ ! -e $fixture/changed-region && ! -e $fixture/reconnected ]]
+    managed=no
+    run_connection 1 '1'
+    [[ ! -e $fixture/changed-region && ! -e $fixture/reconnected ]]
+    managed=yes
+
     saved=CA
     printf "REGION_POOL='ZZ CA fi NL FI'\n" >> "$_psiphon_environment"
-    psiphon_check_menu <<< 'y' >"$fixture/screen" 2>"$fixture/prompt"
-    grep -Fq 'на FI и повторить' "$fixture/prompt"
+    run_connection 0 $'2\n'
+    grep -Fq '[FI]' "$fixture/prompt"
     [[ $(<"$fixture/changed-region") == 'FI,NL,CA 1081' ]]
-    rm "$fixture/changed-region"
     pool_changed=yes
-    check_rejected 1 'y'
+    run_connection 1 $'2\n'
     grep -Fq 'Настройки Psiphon изменились' "$fixture/prompt"
     pool_changed=no
     export SAMPLE_REGION=FI
     printf 'REGION_POOL="%s"\n' "\$SAMPLE_REGION" >> "$_psiphon_environment"
-    psiphon_check_menu <<< $'y\nauto\nCA\nNL,DE\nnl' >"$fixture/screen" 2>"$fixture/prompt"
+    run_connection 0 $'2\nauto\nCA\nNL,DE\nnl'
     [[ $(<"$fixture/changed-region") == 'NL 1081' ]]
+    saved=''
+    printf 'EGRESS_REGION=\n' > "$_psiphon_environment"
+    run_connection 5 $'1\nn'
+    [[ ! -e $fixture/reconnected && ! -e $fixture/changed-region ]]
+    grep -Fq 'В режиме auto текущая страна не задана.' "$fixture/prompt"
     # Even on a terminal the CLI command performs only the probe.
-    rm "$fixture/changed-region"
+    rm -f "$fixture/changed-region"
     rc=22 command_rc=0
     dispatch psiphon check <<< $'y\nNL' >"$fixture/screen" 2>"$fixture/prompt" || command_rc=$?
     [[ $command_rc == 2 && ! -s $fixture/prompt && ! -e $fixture/changed-region ]]
@@ -159,7 +197,7 @@ cases=(
     '2.7|configure_traffic_guard' '2.8|psiphon_configure' '2.9|profile'
     '2.10|repair_security_boot' '2.11|profile-ru'
     '3.1|status_all' '3.2|doctor' '3.3|audit_live' '3.4|check_dns' '3.5|node_logs'
-    '3.6|psiphon_check_menu'
+    '3.6|psiphon_check_menu' '3.7|psiphon_connection_menu'
     '5.1|show_versions' '5.2|update_all manual' '5.3|update_node force'
     '5.4|psiphon_update_action' '5.5|configure_traffic_guard' '5.6|update_system_packages'
     '5.7|release_update' '5.8|release_rollback' '5.9|auto_update_configure'

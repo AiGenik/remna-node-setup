@@ -19,6 +19,8 @@ python3 tests/panel-launcher.py
 python3 tests/ui-smoke.py
 python3 tests/menu-session.py
 bash tests/menu-upgrade-matrix.sh
+bash tests/psiphon-reconnect.sh
+bash tests/psiphon-captcha.sh
 python3 tests/splash.py
 ./tests/release-smoke.sh
 

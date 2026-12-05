@@ -548,6 +548,7 @@ MENU_ACTIONS=(
     'diagnostics|4|Проверить DNS домена|dns'
     'diagnostics|5|Логи ноды|logs'
     'diagnostics|6|Проверить ответ Gemini через Psiphon|psiphon check'
+    'diagnostics|7|Сменить IP или регион Psiphon|psiphon connection'
     'recovery|1|Сохранить снимок настроек|backup'
     'recovery|2|Восстановить снимок|restore'
     'recovery|3|Подтвердить сетевые настройки (SSH)|confirm'
@@ -722,6 +723,7 @@ show_menu() {
         pause_mode=
         case "$page:$action" in
             'diagnostics:psiphon check') psiphon_check_menu || result=$? ;;
+            'diagnostics:psiphon connection') psiphon_connection_menu || result=$? ;;
             main:install|components:*)
                 pause_mode=main
                 _ui_dispatch_install "${command[@]}" || result=$?
@@ -740,7 +742,7 @@ show_menu() {
                 ui_restart_menu
                 return
             fi
-        elif [[ ! $result =~ ^(3|21|22)$ || ( $action != 'psiphon check' && $action != psiphon ) ]]; then
+        elif [[ ! $result =~ ^(3|5|21|22)$ || ${command[0]} != psiphon ]]; then
             warn 'Команда завершилась с ошибкой.'
         fi
         if [[ -n ${SSH_MENU_TICKET:-} ]] && network_ssh_ticket_matches "$(pending_id)" "$SSH_MENU_TICKET"; then

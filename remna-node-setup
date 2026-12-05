@@ -37,6 +37,8 @@ source "$PROJECT_DIR/lib/standalone.sh"
 source "$PROJECT_DIR/lib/auto-update.sh"
 # shellcheck source=lib/psiphon.sh
 source "$PROJECT_DIR/lib/psiphon.sh"
+# shellcheck source=lib/psiphon-reconnect.sh
+source "$PROJECT_DIR/lib/psiphon-reconnect.sh"
 # shellcheck source=lib/psiphon-profile.sh
 source "$PROJECT_DIR/lib/psiphon-profile.sh"
 # shellcheck source=lib/updates.sh
@@ -131,10 +133,12 @@ self_test() {
         traffic_guard_restore_after_ufw release_update release_rollback release_acquire_lock install_wizard restore_snapshot \
         load_host_settings standalone_selfsteal standalone_security standalone_bbr standalone_ipv6 standalone_traffic_guard \
         configure_ipv6 auto_update_enabled psiphon_configure psiphon_is_managed psiphon_select_settings \
-        psiphon_apply_settings psiphon_check_gemini psiphon_check_menu psiphon_profile psiphon_profile_merge psiphon_outbound \
+        psiphon_apply_settings psiphon_check_gemini psiphon_check_menu psiphon_connection_menu psiphon_reconnect_same_region \
+        psiphon_profile psiphon_profile_merge psiphon_outbound \
         vpn_port_wizard update_all show_versions audit_live standalone_port_preflight ui_splash_intro; do
         declare -F "$name" >/dev/null || { fail "Не загружен модуль $name."; return 1; }
     done
+    [[ -r $PROJECT_DIR/lib/psiphon-gemini.py ]] || { fail 'Адаптер проверки Gemini отсутствует.'; return 1; }
     [[ -r $PROJECT_DIR/lib/secret-input.py ]] || { fail 'Модуль ввода ключа отсутствует.'; return 1; }
     [[ -r $PROJECT_DIR/lib/selfsteal-dns.py ]] || { fail 'Модуль проверки DNS отсутствует.'; return 1; }
     [[ -r $PROJECT_DIR/lib/ufw-panel.py ]] || { fail 'Модуль проверки доступа панели через UFW отсутствует.'; return 1; }
