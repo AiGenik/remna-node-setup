@@ -429,7 +429,7 @@ psiphon_failed = subprocess.run(
 )
 assert psiphon_failed.returncode == 1
 assert "TEST-APPLIED" in psiphon_failed.stdout and "TEST-PSIPHON" in psiphon_failed.stdout
-assert "Повторите настройку Gemini" in psiphon_failed.stderr
+assert "Этап Gemini не завершён. Открыть его снова можно в [2] → [8]." in psiphon_failed.stderr
 assert "Сеть ждёт подтверждения SSH" in psiphon_failed.stdout
 
 auto_failed = subprocess.run(
