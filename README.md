@@ -4,7 +4,7 @@
 
 [Последний релиз](https://github.com/AiGenik/remna-node-setup/releases/latest) · [Документация](docs/Обзор.md) · [Проверки GitHub Actions](https://github.com/AiGenik/remna-node-setup/actions/workflows/release.yml) · [MIT](LICENSE)
 
-**Требования.** Отдельный VPS с Ubuntu 24.04 LTS, Debian 12 или Debian 13 и systemd на amd64 или arm64, доступ по SSH с правами администратора и действующая панель Remnawave.
+**Требования.** Отдельный VPS с Ubuntu 24.04 LTS, Ubuntu 26.04 LTS, Debian 12 или Debian 13 и systemd на amd64 или arm64, доступ по SSH с правами администратора и действующая панель Remnawave.
 
 ## Быстрый старт
 

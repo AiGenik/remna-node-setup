@@ -134,10 +134,10 @@ restore_trace=$fixture/restore-trace
     [[ $(< "$NODE_DIR/compose.yaml") == live ]]
     mkdir -p "$BACKUP_DIR/$id/files$NODE_DIR"
     printf '%s\n' '{"name":"remna-node-setup","services":{"remnanode":{"container_name":"remnanode"}}}' > "$BACKUP_DIR/$id/files$NODE_DIR/compose.yaml"
-    # shellcheck disable=SC2317 # Called by restore_snapshot through restore_step.
+    # shellcheck disable=SC2317,SC2329 # Called by restore_snapshot through restore_step.
     node_stop_for_network_restore() { printf 'stop %s\n' "$2" >> "$restore_trace"; }
     path_restore() { printf 'files\n' >> "$restore_trace"; }
-    # shellcheck disable=SC2317 # Called by restore_snapshot through restore_step.
+    # shellcheck disable=SC2317,SC2329 # Called by restore_snapshot through restore_step.
     restore_network() { printf 'firewall\n' >> "$restore_trace"; }
     node_restore_runtime() { printf 'container %s\n' "$1" >> "$restore_trace"; }
     restore_snapshot "$id" 'node network'
@@ -172,7 +172,7 @@ run_change network --verified-network true
         if [[ -e $fixture/phase-started ]]; then ui_install_input q || :; fi
         sleep .1
     }
-    # shellcheck disable=SC2317 # Called by run_change in the network worker.
+    # shellcheck disable=SC2317,SC2329 # Called by run_change in the network worker.
     apply_installation() {
         printf '%s\n' "$BASHPID" > "$fixture/worker"
         touch "$fixture/phase-started"

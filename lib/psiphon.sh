@@ -347,7 +347,7 @@ psiphon_check_gemini() (
     region=$(_psiphon_env_region) || { warn 'Не удалось прочитать регион Psiphon.'; return 4; }
     if [[ $keep_deadline == no ]]; then printf '%s check\n' "$((now + 60))" > "$gate" || return 4; fi
     info "Проверяю ответ Gemini через SOCKS5 127.0.0.1:$port (регион ${region:-auto}, ожидание до 3 минут)…"
-    local probe_stage adaptation=0
+    local probe_stage adaptation=0 timeout_command
     local -a probe=("$_psiphon_gemini_check")
     probe_stage=$(mktemp -d "$STATE_DIR/.gemini-probe.XXXXXXXX") || return 4
     trap 'rm -rf -- "$probe_stage"' EXIT
@@ -357,9 +357,10 @@ psiphon_check_gemini() (
         2) ;; # The installed helper uses a different layout.
         *) warn 'Не удалось подготовить проверку Gemini.'; return 4 ;;
     esac
-    # Forward terminal signals to the inner timeout, which enforces the deadline for the whole probe group.
-    output=$(NO_PROXY='' no_proxy='' timeout --foreground 0 \
-        timeout -k 5s 180s "${probe[@]}" 2>&1) || status=$?
+    # Ubuntu 26.04's uutils timeout can leave the probe group holding locks after Ctrl-C.
+    timeout_command=$(type -P gnutimeout) || timeout_command=timeout
+    output=$(NO_PROXY='' no_proxy='' "$timeout_command" --foreground 0 \
+        "$timeout_command" -k 5s 180s "${probe[@]}" 2>&1) || status=$?
     case "$status:$output" in
         0:'ok — Gemini replies,'*) verdict=reply; result=0 ;;
         3:CAPTCHA*) verdict=captcha; result=3 ;;

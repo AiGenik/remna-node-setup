@@ -89,7 +89,7 @@ node_prepare_docker() {
         elif [[ -n $(apt_installed_version docker.io) || -n $(apt_installed_version docker-cli) ]]; then
             platform=$(release_host_platform /etc/os-release) || return
             case "$platform" in
-                "ubuntu noble") package=docker-compose-v2 ;;
+                'ubuntu noble'|'ubuntu resolute') package=docker-compose-v2 ;;
                 "debian trixie") package=docker-compose ;;
                 *) fail "Для установленного Docker нужен плагин Compose v2."; return 1 ;;
             esac
@@ -760,7 +760,7 @@ node_external_update() (
             ! mv -f -- "$tmp" "$rollback_file"; then rm -f -- "$tmp"; return 1; fi
     fi
 
-    # shellcheck disable=SC2317 # Called by the EXIT trap only on failure.
+    # shellcheck disable=SC2317,SC2329 # Called by the EXIT trap only on failure.
     _node_external_rollback() {
         if [[ -z $old_ref ]]; then
             _node_docker "${compose[@]}" rm --stop --force "$service" || warn 'Не удалось убрать новый контейнер после сбоя.'

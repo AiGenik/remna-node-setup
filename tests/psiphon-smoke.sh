@@ -371,7 +371,7 @@ resolved=$(_psiphon_prepare_source "$stage_v15" 2>/dev/null)
 
 # Exercise the install transaction with a fixture tunnel and the real message
 # verdict. A failed initial install or region change must not publish its marker.
-# shellcheck disable=SC2317 # The installer's EXIT trap calls the rollback fixtures.
+# shellcheck disable=SC2317,SC2329 # The installer's EXIT trap calls the rollback fixtures.
 (
     # shellcheck source=lib/psiphon.sh
     source "$PROJECT_DIR/lib/psiphon.sh"

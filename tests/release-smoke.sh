@@ -89,7 +89,7 @@ env HOME="$fixture/home" TMPDIR="$fixture/downloads" PATH="$fixture/mocks:$PATH"
 
 # A detached helper can keep the descriptor after its parent exits. Release an
 # orderly operation; retain exclusion if an unjoined writer is still running.
-# shellcheck disable=SC2317 # The fixture callbacks run inside release_run_locked.
+# shellcheck disable=SC2317,SC2329 # The fixture callbacks run inside release_run_locked.
 (
     RELEASE_LOCK=$fixture/worker-test.lock
     pid_file=$fixture/worker-test.pid

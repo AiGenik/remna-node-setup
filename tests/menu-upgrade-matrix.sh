@@ -25,7 +25,7 @@ ui_init
 UI_INTERACTIVE=yes
 UI_CLEAR=no
 
-# shellcheck disable=SC2317 # The menu calls these fixture functions from sourced modules.
+# shellcheck disable=SC2317,SC2329 # The menu calls these fixture functions from sourced modules.
 (
     rc=22 managed=yes pending=no busy=no saved='CA,DE,NL' pool_changed=no reconnect_result=5
     _psiphon_environment="$fixture/check-env"
@@ -141,7 +141,7 @@ UI_CLEAR=no
 
 # Use the actual component menu and progress renderer. The fixture replaces
 # package installation and tunnel apply, recording every requested country.
-# shellcheck disable=SC2317 # The wizard invokes the callbacks in ui_run.
+# shellcheck disable=SC2317,SC2329 # The wizard invokes the callbacks in ui_run.
 (
     psiphon_select_settings() { PSIPHON_REGION=DE; PSIPHON_PORT=1081; }
     psiphon_choose_ru() { echo no; }

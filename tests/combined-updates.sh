@@ -91,7 +91,7 @@ external_node=yes apply_combined_updates manual 0 >/dev/null
 grep -Fxq 'node-if-needed' "$trace"
 
 # Exercise the real version policy and transaction with synthetic images.
-# shellcheck disable=SC2317 # The manager calls these fixtures from sourced modules.
+# shellcheck disable=SC2317,SC2329 # The manager calls these fixtures from sourced modules.
 test_node_version_policy() (
     # shellcheck source=lib/node.sh
     source "$project_dir/lib/node.sh"

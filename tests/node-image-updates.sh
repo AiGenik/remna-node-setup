@@ -181,7 +181,7 @@ JSON
 # Existing distribution engines should gain their own Compose plugin without
 # replacing Docker or mixing package repositories.
 (
-    # shellcheck disable=SC2317 # command -v checks the Docker CLI.
+    # shellcheck disable=SC2317,SC2329 # command -v checks the Docker CLI.
     docker() { return 99; }
     _node_docker() {
         [[ $* == info ]] || { [[ $* == 'compose version' && -s $fixture/plugin ]]; }
@@ -191,6 +191,10 @@ JSON
     release_host_platform() { printf '%s\n' "$platform_name"; }
     engine=docker.io
     platform_name='ubuntu noble'
+    node_prepare_docker
+    [[ $(< "$fixture/plugin") == docker-compose-v2 ]]
+    rm -- "$fixture/plugin"
+    platform_name='ubuntu resolute'
     node_prepare_docker
     [[ $(< "$fixture/plugin") == docker-compose-v2 ]]
     rm -- "$fixture/plugin"

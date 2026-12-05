@@ -440,9 +440,10 @@ release_host_platform() (
     source "$1" || return 1
     case "$ID:$VERSION_ID" in
         ubuntu:24.04) printf '%s\n' 'ubuntu noble' ;;
+        ubuntu:26.04) printf '%s\n' 'ubuntu resolute' ;;
         debian:12) printf '%s\n' 'debian bookworm' ;;
         debian:13) printf '%s\n' 'debian trixie' ;;
-        *) release_error 'Поддерживаются Ubuntu 24.04, Debian 12 и Debian 13.'; return 1 ;;
+        *) release_error 'Поддерживаются Ubuntu 24.04 и 26.04, Debian 12 и 13.'; return 1 ;;
     esac
 )
 

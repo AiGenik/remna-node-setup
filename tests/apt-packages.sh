@@ -54,7 +54,7 @@ SIMULATION=ok
     [[ $result == 130 ]]
 )
 
-# shellcheck disable=SC2317 # The test callbacks run in the background stage.
+# shellcheck disable=SC2317,SC2329 # The test callbacks run in the background stage.
 (
     # shellcheck source=lib/ui.sh
     source "$PROJECT_DIR/lib/ui.sh"
@@ -245,7 +245,7 @@ printf '%s\n' 'Выбор версий APT, режим только обновл
     source "$PROJECT_DIR/lib/node.sh"
     os_release=$test_dir/os-release
     id='' version='' suite=''
-    for platform_case in 'ubuntu 24.04 noble' 'debian 12 bookworm' 'debian 13 trixie'; do
+    for platform_case in 'ubuntu 24.04 noble' 'ubuntu 26.04 resolute' 'debian 12 bookworm' 'debian 13 trixie'; do
         read -r id version suite <<< "$platform_case"
         printf 'ID=%s\nVERSION_ID="%s"\n' "$id" "$version" > "$os_release"
         [[ $(release_host_platform "$os_release") == "$id $suite" ]]
@@ -254,7 +254,7 @@ printf '%s\n' 'Выбор версий APT, режим только обновл
     if release_host_platform "$os_release" >/dev/null 2>&1; then exit 1; fi
 
     release_host_platform() { printf '%s\n' "$id $expected_suite"; }
-    # shellcheck disable=SC2317 # Called by node_prepare_docker through the builtin name.
+    # shellcheck disable=SC2317,SC2329 # Called by node_prepare_docker through the builtin name.
     command() {
         if [[ $* == '-v docker' ]]; then return 1; fi
         builtin command "$@"
@@ -277,7 +277,7 @@ printf '%s\n' 'Выбор версий APT, режим только обновл
     gpg() { printf '%s\n' 'pub:' 'fpr:::::::::9DC858229FC7DD38854AE2D88D81803C0EBFCD88:'; }
     _node_apt_key=$test_dir/docker.asc
     _node_apt_source=$test_dir/docker.sources
-    for platform_case in 'ubuntu noble' 'debian bookworm' 'debian trixie'; do
+    for platform_case in 'ubuntu noble' 'ubuntu resolute' 'debian bookworm' 'debian trixie'; do
         read -r id expected_suite <<< "$platform_case"
         node_prepare_docker
         grep -Fxq "URIs: https://download.docker.com/linux/$id" "$_node_apt_source"
