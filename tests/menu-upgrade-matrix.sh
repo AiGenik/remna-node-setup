@@ -69,11 +69,11 @@ UI_CLEAR=no
     done
     (
         psiphon_check_gemini() { warn 'Google запросил проверку необычного трафика.'; return 3; }
-        show_menu <<< $'3\n6\n\nq' > "$fixture/screen" 2> "$fixture/prompt"
+        show_menu <<< $'2\n1\n\nq' > "$fixture/screen" 2> "$fixture/prompt"
         grep -Fq 'Google запросил проверку необычного трафика.' "$fixture/prompt"
         if grep -Fq 'Команда завершилась с ошибкой.' "$fixture/prompt"; then exit 1; fi
         psiphon_configure() { warn 'Изменения установки Psiphon отменены.'; return 3; }
-        show_menu <<< $'2\n8\n\nq' > "$fixture/screen" 2> "$fixture/prompt"
+        show_menu <<< $'2\n3\n\nq' > "$fixture/screen" 2> "$fixture/prompt"
         grep -Fq 'Изменения установки Psiphon отменены.' "$fixture/prompt"
         if grep -Fq 'Команда завершилась с ошибкой.' "$fixture/prompt"; then exit 1; fi
     )
@@ -158,24 +158,24 @@ UI_CLEAR=no
     psiphon_show_profile() { echo 'Профиль готов'; }
 
     verdict=21
-    show_menu <<< $'2\n8\ny\ny\nCA\n\nq' > "$fixture/screen" 2> "$fixture/prompt"
+    show_menu <<< $'2\n3\ny\ny\nCA\n\nq' > "$fixture/screen" 2> "$fixture/prompt"
     [[ $(< "$fixture/attempts") == $'DE\nCA' ]]
     grep -Fq 'Профиль готов' "$fixture/screen"
     for verdict in 21 22; do
         : > "$fixture/attempts"
-        show_menu <<< $'2\n8\ny\nn\n\nq' > "$fixture/screen" 2> "$fixture/prompt"
+        show_menu <<< $'2\n3\ny\nn\n\nq' > "$fixture/screen" 2> "$fixture/prompt"
         [[ $(< "$fixture/attempts") == DE ]]
         grep -Fq 'Выбрать другой регион' "$fixture/prompt"
         if grep -Fq 'Команда завершилась с ошибкой.' "$fixture/prompt"; then exit 1; fi
     done
     for verdict in 1 2 3 4; do
         : > "$fixture/attempts"
-        show_menu <<< $'2\n8\ny\n\nq' > "$fixture/screen" 2> "$fixture/prompt"
+        show_menu <<< $'2\n3\ny\n\nq' > "$fixture/screen" 2> "$fixture/prompt"
         [[ $(< "$fixture/attempts") == DE ]]
         if grep -Fq 'Выбрать другой регион' "$fixture/prompt"; then exit 1; fi
     done
     external=yes verdict=21
-    show_menu <<< $'2\n8\ny\n\nq' > "$fixture/screen" 2> "$fixture/prompt"
+    show_menu <<< $'2\n3\ny\n\nq' > "$fixture/screen" 2> "$fixture/prompt"
     if grep -Fq 'Выбрать другой регион' "$fixture/prompt"; then exit 1; fi
 
     # A retry in the full wizard advances exactly one phase and retains the configured pool.
@@ -191,20 +191,20 @@ UI_CLEAR=no
 
 # Menu positions and expected terminal handlers are independent of MENU_ACTIONS.
 cases=(
-    '1|install_wizard' '4|standalone_port_preflight' '7|guide'
-    '2.1|install_wizard node-only' '2.2|add_selfsteal' '2.3|configure_security'
-    '2.4|vpn_port_wizard' '2.5|configure_bbr' '2.6|configure_ipv6'
-    '2.7|configure_traffic_guard' '2.8|psiphon_configure' '2.9|profile'
-    '2.10|repair_security_boot' '2.11|profile-ru'
-    '3.1|status_all' '3.2|doctor' '3.3|audit_live' '3.4|check_dns' '3.5|node_logs'
-    '3.6|psiphon_check_menu' '3.7|psiphon_connection_menu'
-    '5.1|show_versions' '5.2|update_all manual' '5.3|update_node force'
-    '5.4|psiphon_update_action' '5.5|configure_traffic_guard' '5.6|update_system_packages'
-    '5.7|release_update' '5.8|release_rollback' '5.9|auto_update_configure'
-    '6.1|create_backup' '6.2|do_restore snapshot' '6.3|confirm_network' '6.4|rollback_pending'
+    '1.1|install_wizard' '1.2|install_wizard node-only' '1.5|guide'
+    '1.3.1|add_selfsteal' '1.3.2|configure_security' '1.3.3|vpn_port_wizard' '1.3.4|configure_bbr'
+    '1.3.5|configure_ipv6' '1.3.6|configure_traffic_guard' '1.3.7|repair_security_boot'
+    '1.4.1|standalone_port_preflight' '1.4.2|status_all' '1.4.3|doctor'
+    '1.4.4|audit_live' '1.4.5|check_dns' '1.4.6|node_logs'
+    '2.1|psiphon_check_menu' '2.2|psiphon_connection_menu' '2.3|psiphon_configure'
+    '2.4|profile' '2.5|profile-ru'
+    '3.1|show_versions' '3.2|update_all manual' '3.3|update_node force'
+    '3.4|psiphon_update_action' '3.5|configure_traffic_guard' '3.6|update_system_packages'
+    '3.7|release_update' '3.8|release_rollback' '3.9|auto_update_configure'
+    '4.1|create_backup' '4.2|do_restore snapshot' '4.3|confirm_network' '4.4|rollback_pending'
 )
-# All four submenus are opened through the main menu below.
-[[ ${#MENU_ACTIONS[@]} == $((${#cases[@]} + 4)) ]] || {
+# The cases travel through all six submenu links.
+[[ ${#MENU_ACTIONS[@]} == $((${#cases[@]} + 6)) ]] || {
     echo 'Menu changed: extend the upgrade matrix.' >&2; exit 1;
 }
 record() { local call="$*"; printf '%s\n' "${call% }" >> "$fixture/called"; }
@@ -223,8 +223,8 @@ test_path() {
     local route=$1 expected=$2 output input
     input=${route//./$'\n'}
     case "$route" in
-        6.2) input+=$'\nsnapshot' ;;
-        2.9|2.11) input+=$'\nall' ;;
+        4.2) input+=$'\nsnapshot' ;;
+        2.4|2.5) input+=$'\nall' ;;
     esac
     : > "$fixture/called"
     show_menu > "$fixture/screen" 2> "$fixture/errors" <<< "$input"$'\n\nq' || return 1

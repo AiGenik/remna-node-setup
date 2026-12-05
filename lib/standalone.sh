@@ -147,13 +147,7 @@ standalone_security() {
 }
 
 _standalone_apply_bbr() {
-    bbr_apply || return
-    if bbr_active; then
-        ENABLE_BBR=yes
-    else
-        ENABLE_BBR=no
-    fi
-    _standalone_save
+    _apply_bbr_settings && _standalone_save
 }
 
 standalone_bbr() {
@@ -168,32 +162,8 @@ _standalone_apply_ipv6() {
 }
 
 standalone_ipv6() {
-    local action=${1-} desired scope='config ipv6' answer
     _standalone_load || return
-    case "$action" in
-        status) ipv6_status; return ;;
-        disable) desired=yes ;;
-        enable) desired=no ;;
-        '')
-            ipv6_status
-            if [[ $UI_INTERACTIVE != yes ]]; then return 0; fi
-            if [[ $DISABLE_IPV6 == yes ]] ||
-                [[ -r /proc/sys/net/ipv6/conf/all/disable_ipv6 && $(< /proc/sys/net/ipv6/conf/all/disable_ipv6) != 0 ]]; then
-                answer=$(yes_no '  Включить IPv6 обратно?' n) || return
-                [[ $answer == yes ]] || return 0
-                desired=no
-            else
-                answer=$(yes_no '  Отключить IPv6 на сервере?' y) || return
-                [[ $answer == yes ]] || return 0
-                desired=yes
-            fi
-            ;;
-        *) fail 'Используйте: remna-node-setup ipv6 [disable|enable|status].'; return 1 ;;
-    esac
-    if declare -F _selfsteal_nginx_owned_config >/dev/null && _selfsteal_nginx_owned_config; then
-        scope+=' selfsteal'
-    fi
-    run_change "$scope" _standalone_apply_ipv6 "$desired"
+    change_ipv6 "${1-}" _standalone_apply_ipv6
 }
 
 _standalone_guard_panel() {
@@ -215,7 +185,7 @@ standalone_traffic_guard() {
     local consent
     _standalone_load || return
     if ! security_ufw_active; then
-        fail 'Сначала включите UFW в разделе [2] → [3] «Порты, UFW и защита SSH».'
+        fail 'Сначала включите UFW через [1] → [3] → [2] «Порты, UFW и защита SSH».'
         return 1
     fi
     apt_install_missing ca-certificates curl python3 ipset iptables && get_admin_ip && _standalone_guard_panel || return

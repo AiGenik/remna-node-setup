@@ -9,12 +9,12 @@ psiphon_profile() {
 }
 
 _psiphon_profile_build() {
-    local requested=$1 ru=$2 default='all' address='' prefix outbound local_ip_json='null'
+    local requested=$1 ru=$2 default address='' prefix outbound local_ip_json='null'
     outbound=$(psiphon_outbound "${3-}") || return
     if [[ -z $requested ]]; then
-        default=$(ip -4 route get 1.1.1.1 2>/dev/null |
-            awk '{ for (i=1; i<NF; i++) if ($i == "src") { print $(i+1); exit } }') || default=
         if [[ $UI_INTERACTIVE == yes ]]; then
+            default=$(ip -4 route get 1.1.1.1 2>/dev/null |
+                awk '{ for (i=1; i<NF; i++) if ($i == "src") { print $(i+1); exit } }') || default=
             info '  Введите «all», чтобы правило работало на всех нодах (включая новые),'
             info "  либо IP конкретной ноды${default:+ (текущий: $default)}."
             requested=$(prompt '  Ноды для шаблона [all] →' 'all') || return
@@ -124,6 +124,26 @@ psiphon_profile_merge() {
             (($new.ruleTag | startswith("gemini-")) and .outboundTag == $new.outboundTag and .network == $new.network and
              ((.domain // []) | any(test("gemini|generativelanguage"; "i"))));
 
+        def general_direct($tag):
+            .outboundTag == $tag and
+            ((keys - ["type", "ruleTag", "outboundTag", "network"]) | length) == 0 and
+            ((.network // "tcp,udp") | test("^\\s*(tcp|udp)(\\s*,\\s*(tcp|udp))*\\s*$"));
+
+        def order_gemini($tag; $rules):
+            (map(general_direct($tag)) | index(true)) as $direct
+            | if $direct == null then .
+              else
+                # Move rules only earlier. Each later rule sets the insertion point for its predecessor.
+                reduce ($rules | reverse[] | select(.ruleTag == "youtube-direct" or (.ruleTag | startswith("gemini-")))) as $new
+                    ({rules: ., before: $direct};
+                     (.rules | map(matching($new)) | index(true)) as $at
+                     | if $at <= .before then .before = $at
+                       else .before as $before
+                         | .rules |= (.[:$before] + [.[$at]] + .[$before:$at] + .[$at + 1:])
+                       end)
+                | .rules
+              end;
+
         if type != "object" or (.outbounds | type) != "array" or
             ((.routing.rules // []) | type) != "array"
         then error("Передайте JSON профиля Remnawave с массивом outbounds.") else . end
@@ -162,5 +182,6 @@ psiphon_profile_merge() {
                 else .domain = $new.domain end
               else . end) end
           )
+        | .routing.rules |= order_gemini($dtag; $rules)
     '
 }

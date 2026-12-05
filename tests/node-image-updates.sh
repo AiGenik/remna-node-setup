@@ -146,6 +146,38 @@ if node_release_image 9.3.4 2>/dev/null; then exit 1; fi
 _node_render_compose "$selected"
 [[ $(node_release_image 9.3.4) == "$selected" && ! -s $fixture/requests ]]
 
+(
+    # shellcheck source=lib/updates.sh
+    source "$PROJECT_DIR/lib/updates.sh"
+    CONFIG_DIR=$fixture
+    STATE_DIR=$fixture
+    ui_section() { :; }
+    _updates_github_tag() { version_get version; }
+    apt_installed_version() { return 1; }
+    timedatectl() { printf 'yes\n'; }
+    cat > "$CONFIG_DIR/node.json" <<'JSON'
+{"schema":1,"node_domain":"","node_port":2222,"panel_ips":"192.0.2.1","ssh_port":22,"admin_ips":"192.0.2.2",
+ "selfsteal":"no","bbr":"no","traffic_guard":"no","node_version":"9.3.4"}
+JSON
+    latest='{"draft":false,"prerelease":false,"tag_name":"v9.4.0"}'
+    versions=$(show_versions)
+    grep -Eq 'Remnawave Node / Xray[[:space:]]+9\.3\.4[[:space:]]+9\.4\.0[[:space:]]+Закреплена$' <<< "$versions"
+
+    jq 'del(.node_version)' "$CONFIG_DIR/node.json" > "$fixture/legacy-node.json"
+    mv -- "$fixture/legacy-node.json" "$CONFIG_DIR/node.json"
+    latest=$prefixed_release
+    versions=$(show_versions)
+    grep -Eq 'Remnawave Node / Xray[[:space:]]+9\.3\.4[[:space:]]+9\.3\.4[[:space:]]+✓ актуален$' <<< "$versions"
+
+    # An external node keeps its own version policy even if a stale pin exists.
+    jq '.node_version = "9.3.4"' "$CONFIG_DIR/node.json" > "$fixture/pinned-node.json"
+    mv -- "$fixture/pinned-node.json" "$CONFIG_DIR/node.json"
+    _node_owned_config() { return 1; }
+    _node_external_inspect() { _NODE_EXT_VERSION=latest; }
+    versions=$(show_versions)
+    grep -Eq 'Remnawave Node / Xray[[:space:]]+latest[[:space:]]+9\.3\.4[[:space:]]+внешний$' <<< "$versions"
+)
+
 # Existing distribution engines should gain their own Compose plugin without
 # replacing Docker or mixing package repositories.
 (

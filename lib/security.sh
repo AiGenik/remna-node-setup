@@ -520,7 +520,7 @@ security_vpn_status() {
         read -r -a entries <<< "$detected"
         for entry in "${entries[@]}"; do
             if ! security_ufw_public_rule "$entry" "$rules"; then
-                warn "Для $entry не найдено отдельное публичное разрешение UFW. Проверьте [2] → [3] «Порты, UFW и защита SSH»."
+                warn "Для $entry не найдено отдельное публичное разрешение UFW. Проверьте [1] → [3] → [2] «Порты, UFW и защита SSH»."
                 result=1
             fi
         done

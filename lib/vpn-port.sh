@@ -126,7 +126,7 @@ vpn_port_require_firewall() {
         _vpn_port_legacy_init || return
     fi
     if [[ $ENABLE_SECURITY != yes ]] || ! security_ufw_active; then
-        fail 'Сначала настройте UFW через [2] → [3] «Порты, UFW и защита SSH».'
+        fail 'Сначала настройте UFW через [1] → [3] → [2] «Порты, UFW и защита SSH».'
         return 1
     fi
     security_preflight

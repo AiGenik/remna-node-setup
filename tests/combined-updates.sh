@@ -204,6 +204,24 @@ jq -e '(.outbounds | length) == 3 and .routing.rules[3].outboundTag == "direct" 
 merged_all=$(psiphon_profile_merge 'all' <<< "$merged")
 jq -e 'all(.routing.rules[1:3][]; has("localIP") | not)' <<< "$merged_all" >/dev/null
 [[ $(psiphon_profile_merge '192.0.2.9' <<< "$merged") == "$merged" ]]
+for tagged in true false; do
+    blocked=$(jq --argjson tagged "$tagged" '
+        .outbounds[0].tag = "direct"
+        | .routing.rules |= (.[0:3] | .[0].outboundTag = "direct" |
+            (if $tagged then . else .[1:] |= map(del(.ruleTag)) end) |
+            [{ruleTag:"dns", port:"53", outboundTag:"direct"},
+             {ruleTag:"default", network:"udp,tcp", outboundTag:"direct"}] + reverse +
+            [{ruleTag:"other", outboundTag:"other"}])
+    ' <<< "$original")
+    reordered=$(psiphon_profile_merge '192.0.2.9' <<< "$blocked")
+    jq -e '
+        [.routing.rules[] | (.ruleTag // .outboundTag)] as $order |
+        $order[0:2] == ["dns","youtube-direct"] and $order[4:] == ["default","other"] and
+        [.routing.rules[2:4][].outboundTag] == ["psiphon-quic-block","psiphon-out"] and
+        all(.routing.rules[2:4][]; .localIP == ["192.0.2.8/32","192.0.2.9/32"])
+    ' <<< "$reordered" >/dev/null
+    [[ $(psiphon_profile_merge '192.0.2.9' <<< "$reordered") == "$reordered" ]]
+done
 ru_merged=$(psiphon_profile_merge '192.0.2.9' --ru <<< "$original")
 jq -e '
     [.routing.rules[] | select((.ruleTag // "") | startswith("ru-"))] as $ru |

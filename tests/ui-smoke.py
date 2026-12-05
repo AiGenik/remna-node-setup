@@ -228,6 +228,12 @@ class Terminal:
     def enter(self, text=""):
         self.type_text(text + "\n")
 
+    def open_menu(self, first, *rest):
+        for key in (first, *rest):
+            self.enter(key)
+            screen = self.expect("Номер пункта →")
+        return screen
+
     def type_text(self, text):
         pending = memoryview(text.encode())
         while pending:
@@ -249,20 +255,18 @@ with Terminal(node_version="3.4.5") as terminal:
     assert opening.count(MENU_ENTER) == 1 and MENU_LEAVE not in opening
     screen = without_ansi(opening)
     assert "REMNA NODE SETUP" in screen and "◉" in screen
-    assert "УСТАНОВКА И НАСТРОЙКА" in screen and "ПРОВЕРКА И СЕТЬ" in screen
-    assert "[ 1] Всё под ключ" in screen and "[ 2] Установка и настройка по частям" in screen
+    assert "[ 1] Нода" in screen and "[ 2] Psiphon и Gemini" in screen
+    assert "[ 3] Обновления" in screen and "[ 4] Восстановление" in screen
     assert "Docker и подключение к панели" not in screen
-    terminal.enter("3")
-    screen = terminal.expect("Номер пункта →")
-    assert CLEAR in screen and "Проверка и аудит работы ноды".encode() in screen.split(CLEAR)[-1]
+    screen = terminal.open_menu("1", "4")
+    assert CLEAR in screen and "Проверки и аудит".encode() in screen.split(CLEAR)[-1]
     assert MENU_ENTER not in screen and MENU_LEAVE not in screen and b"\x1b[3J" not in screen
-    assert "ОБСЛУЖИВАНИЕ".encode() not in screen.split(CLEAR)[-1]
-    terminal.enter("1")
+    assert "Сменить IP".encode() not in screen.split(CLEAR)[-1]
+    terminal.enter("2")
     assert "TEST-NODE-STATUS".encode() in terminal.expect("Enter — вернуться в меню")
     terminal.enter()
     terminal.expect("Номер пункта →")
-    terminal.enter("0")
-    terminal.expect("Номер пункта →")
+    assert "[ 1] Всё под ключ" in without_ansi(terminal.open_menu("0"))
     terminal.enter("1")
     terminal.expect("Установить или настроить ноду Remnawave (требуется Docker)? [Y/n]")
     terminal.enter()
@@ -345,12 +349,13 @@ with Terminal(node_version="3.4.5") as terminal:
     assert "Сеть ждёт подтверждения SSH" in finished
     terminal.enter()
     terminal.expect("Номер пункта →")
-    terminal.enter("0")
+    terminal.enter("q")
     assert terminal.process.wait(timeout=5) == 0
 
 for component in ("none", "bbr", "psiphon", "protection"):
     with Terminal(mode="protection-only" if component == "protection" else "host-only") as terminal:
         terminal.expect("Номер пункта →")
+        terminal.open_menu("1")
         terminal.enter("1")
         terminal.expect("Установить или настроить ноду Remnawave (требуется Docker)?")
         terminal.enter("n")
@@ -407,7 +412,7 @@ for component in ("none", "bbr", "psiphon", "protection"):
             assert "Начать установку?" not in finished
         terminal.enter()
         terminal.expect("Номер пункта →")
-        terminal.enter("0")
+        terminal.enter("q")
         assert terminal.process.wait(timeout=5) == 0
 
 base_inputs = ["NODE_PORT=3333", TEST_KEY, "n", "n", "n", "n"]
@@ -441,7 +446,7 @@ psiphon_failed = subprocess.run(
 )
 assert psiphon_failed.returncode == 1
 assert "TEST-APPLIED" in psiphon_failed.stdout and "TEST-PSIPHON" in psiphon_failed.stdout
-assert "Этап Gemini не завершён. Открыть его снова можно в [2] → [8]." in psiphon_failed.stderr
+assert "Этап Gemini не завершён. Открыть его снова можно в [2] → [3]." in psiphon_failed.stderr
 assert "Сеть ждёт подтверждения SSH" in psiphon_failed.stdout
 
 auto_failed = subprocess.run(
@@ -455,9 +460,8 @@ assert "Установка завершена" not in auto_failed.stdout
 
 def accept_minimal_install(terminal):
     terminal.expect("Номер пункта →")
+    assert "Установить только ноду".encode() in terminal.open_menu("1")
     terminal.enter("2")
-    assert "Установить только ноду".encode() in terminal.expect("Номер пункта →")
-    terminal.enter("1")
     screen = terminal.expect("NODE_PORT из панели →")
     assert "Адрес ноды →".encode() not in screen
     terminal.enter("3333")
@@ -503,16 +507,16 @@ with Terminal("node-only", fail_image=True) as terminal:
 
 with Terminal("node-only") as terminal:
     terminal.expect("Номер пункта →")
+    terminal.open_menu("1")
     terminal.enter("2")
-    terminal.expect("Номер пункта →")
-    terminal.enter("1")
     terminal.expect("NODE_PORT из панели →")
     terminal.enter("3333")
     terminal.expect("SECRET_KEY из панели →")
     terminal.enter("q")
     screen = without_ansi(terminal.expect("Номер пункта →"))
-    assert "Установка прервана." in screen and "[ 1] Всё под ключ" in screen
+    assert "Установка прервана." in screen and "[ 1] Нода" in screen
     assert "Команда завершилась с ошибкой" not in screen
+    terminal.open_menu("1")
     terminal.enter("1")
     terminal.expect("Установить или настроить ноду Remnawave")
     terminal.enter("q")
@@ -530,8 +534,7 @@ with Terminal("node-only", slow_image=True, rows=30, columns=120) as terminal:
     screen = without_ansi(terminal.expect("Номер пункта →"))
     assert "Завершаю этап перед возвратом" in screen and "TEST-IMAGE-FINISHED" in screen
     assert "Установка прервана." in screen and "TEST-APPLIED" not in screen
-    terminal.enter("5")
-    terminal.expect("Номер пункта →")
+    terminal.open_menu("3")
     terminal.enter("1")
     terminal.expect("TEST-IMAGE-COMPLETED")
     terminal.expect("Enter — вернуться в меню")
@@ -544,30 +547,31 @@ with Terminal(rows=18, columns=42, pending=True) as terminal:
     screen = terminal.expect("Номер пункта →")
     assert "\x1b[1;91m● Сеть ждёт подтверждения SSH".encode() in screen
     visible = without_ansi(screen)
-    assert "[ 1] Всё под ключ" in visible and "[ 7] Где взять данные" in visible
+    assert "[ 1] Нода" in visible and "[ 2] Psiphon и Gemini" in visible
+    assert "В новом SSH-сеансе [4] → [3]" in visible
     assert "sudo remna-node-setup confirm" in visible and "Автооткат через 2 мин 3 с." in visible
     assert len(visible.splitlines()) <= 18
     assert all(len(line) < 42 for line in visible.splitlines())
-    for key, label in (
-        ("2", "[ 2] Self-steal"),
-        ("3", "[ 3] Живой тест"),
-        ("5", "[ 5] Обновить TrafficGuard"),
-        ("6", "[ 3] Подтвердить сетевые настройки"),
+    for path, label in (
+        (("1", "3"), "[ 1] Self-steal"),
+        (("1", "4"), "[ 4] Живой тест"),
+        (("2",), "[ 2] Сменить IP или регион Psiphon"),
+        (("3",), "[ 5] Обновить TrafficGuard"),
+        (("4",), "[ 3] Подтвердить сетевые настройки"),
     ):
-        terminal.enter(key)
-        visible = without_ansi(terminal.expect("Номер пункта →").split(CLEAR)[-1])
+        visible = without_ansi(terminal.open_menu(*path).split(CLEAR)[-1])
         assert label in visible
         assert all(len(line) < 42 for line in visible.splitlines())
-        terminal.enter("0")
-        terminal.expect("Номер пункта →")
-    terminal.enter("7")
+        terminal.open_menu(*("0",) * len(path))
+    terminal.open_menu("1")
+    terminal.enter("5")
     visible = without_ansi(terminal.expect("Enter — вернуться в меню").split(CLEAR)[-1])
     assert "Скопируйте Node Port и Secret Key." in visible
     assert len(visible.splitlines()) <= 18
     assert all(len(line) < 42 for line in visible.splitlines())
     terminal.enter()
     terminal.expect("Номер пункта →")
-    terminal.enter("0")
+    terminal.enter("q")
     assert terminal.process.wait(timeout=5) == 0
 
 with Terminal(pending=True, no_color=True) as terminal:
@@ -582,17 +586,17 @@ with Terminal(pending=True, no_color=True) as terminal:
 
 with Terminal(rows=18, columns=32) as terminal:
     screen = without_ansi(terminal.expect("Номер пункта →"))
-    assert "REMNA NODE SETUP" in screen and "[ 7] Где взять данные" in screen
+    assert "REMNA NODE SETUP" in screen and "[ 4] Восстановление" in screen
     assert all(len(line) < 32 for line in screen.splitlines())
-    terminal.enter("2")
-    screen = without_ansi(terminal.expect("Номер пункта →").split(CLEAR)[-1])
-    assert "[10] Восстановить" in screen and all(len(line) < 32 for line in screen.splitlines())
+    screen = without_ansi(terminal.open_menu("1", "3").split(CLEAR)[-1])
+    assert "[ 7] Восстановить" in screen and all(len(line) < 32 for line in screen.splitlines())
     terminal.enter("q")
     assert terminal.process.wait(timeout=5) == 0
 
 with Terminal() as terminal:
     terminal.expect("Номер пункта →")
-    terminal.enter("4")
+    terminal.open_menu("1", "4")
+    terminal.enter("1")
     terminal.expect("Node Port из карточки ноды → [2222]")
     terminal.enter()
     terminal.expect("Порты VPN (TCP/UDP) → [443/tcp 9443/tcp]")
@@ -613,7 +617,8 @@ for entered, expected in (
 ):
     with Terminal(panel_host="panel.example.invalid") as terminal:
         terminal.expect("Номер пункта →")
-        terminal.enter("4")
+        terminal.open_menu("1", "4")
+        terminal.enter("1")
         terminal.expect("Node Port из карточки ноды → [2222]")
         terminal.enter()
         terminal.expect("Порты VPN (TCP/UDP) → [443/tcp 9443/tcp]")
@@ -633,8 +638,7 @@ for entered, expected in (
 
 with Terminal() as terminal:
     terminal.expect("Номер пункта →")
-    terminal.enter("5")
-    screen = terminal.expect("Номер пункта →")
+    screen = terminal.open_menu("3")
     assert "Актуальные версии".encode() in screen
     terminal.enter("1")
     assert "TEST-VERSIONS".encode() in terminal.expect("Enter — вернуться в меню")

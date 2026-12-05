@@ -49,8 +49,7 @@ port_preflight() {
             fi
         else
             info "  $entry · $label · слушает"
-            if [[ $entry == "$node_port/tcp" ]] && _node_owns_listeners "$listeners" &&
-               { if declare -F node_any_verify >/dev/null; then node_any_verify; else node_verify; fi; }; then
+            if [[ $entry == "$node_port/tcp" ]] && _node_owns_listeners "$listeners" && node_any_verify; then
                 running_node=yes
             fi
             if [[ $protocol == tcp && $label == VPN ]]; then

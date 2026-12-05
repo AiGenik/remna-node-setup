@@ -12,7 +12,6 @@ ui_init() {
     UI_RESET=
     UI_LOGO='[o]'
     UI_EYE_FRAME='╭─[  ◉  ]─╮'
-    UI_INTRO_SHOWN=no
     UI_VERSION=$(version_get version) || return
     if [[ -t 0 && -t 1 && -t 2 ]]; then
         UI_INTERACTIVE=yes
@@ -89,101 +88,55 @@ _ui_render_header_box() {
     fi
 }
 
-_ui_eye_intro() {
-    local frame
-    if [[ $UI_CLEAR != yes || $UI_COMPACT == yes || $UI_INTRO_SHOWN == yes || ${UI_NO_ANIMATION:-no} == yes ]]; then
-        return 0
-    fi
-    UI_INTRO_SHOWN=yes
-    for frame in '╭─[ ◉   ]─╮' '╭─[   ◉ ]─╮' '╭─[ ─── ]─╮' '╭─[  ◉  ]─╮'; do
-        printf '\033[H'
-        _ui_render_header_box "$frame" '' ''
-        sleep 0.09
-    done
-}
-
-_ui_splash_env_blocked() {
+_ui_splash_available() {
     local val
-    if [[ ! -t 1 || -z ${TERM:-} || $TERM == dumb || -n ${NO_COLOR+x} ]]; then
-        return 0
-    fi
+    [[ ${UI_CLEAR:-no} == yes && -z ${NO_COLOR+x} && ${UI_NO_ANIMATION:-no} != yes ]] || return 1
     case "${REMNA_NO_INTRO:-}" in
-        1|[yY][eE][sS]|[tT][rR][uU][eE]|[oO][nN]) return 0 ;;
+        1|[yY][eE][sS]|[tT][rR][uU][eE]|[oO][nN]) return 1 ;;
     esac
-    if [[ ${UI_NO_ANIMATION:-no} == yes ]]; then
-        return 0
-    fi
     for val in "${CI:-}" "${GITHUB_ACTIONS:-}" "${GITLAB_CI:-}" "${JENKINS_URL:-}" \
                "${BUILDKITE:-}" "${CIRCLECI:-}" "${TRAVIS:-}" "${TF_BUILD:-}"; do
         case "$val" in
             ''|0|[fF][aA][lL][sS][eE]|[nN][oO]) ;;
-            *) return 0 ;;
+            *) return 1 ;;
         esac
     done
-    return 1
+    return 0
 }
 
-_ui_splash_fallback() {
-    local mode=${1:-default}
-    if [[ ${UI_CLEAR:-no} == yes ]]; then
-        ui_layout
-        if (( UI_COLUMNS >= 50 && UI_RULE_WIDTH >= 42 )) && [[ $UI_COMPACT != yes ]]; then
-            printf '\033[H\033[2J'
-            _ui_render_header_box "$UI_EYE_FRAME" '' ''
-            if [[ $mode == demo ]]; then
-                sleep 0.35
-            fi
-        elif [[ $mode == demo ]]; then
-            printf '  %s╭─[ ◉ ]─╮%s  %sREMNA NODE SETUP%s\n' \
-                "${UI_ACCENT:-${UI_BOLD:-}}" "${UI_RESET:-}" "${UI_BOLD:-}" "${UI_RESET:-}"
-        fi
-    elif [[ $mode == demo ]]; then
-        printf '  [o]  REMNA NODE SETUP\n'
-    fi
+_ui_splash_eye() {
+    printf '\r\033[2K  %s⟨ ◉ %s ⟩%s' "${UI_ACCENT:-$UI_BOLD}" "$1" "$UI_RESET"
 }
 
 ui_splash_intro() {
-    local mode=${1:-default} status=0 rows=24 cols=80 measured_rows measured_columns
-    local -a args=()
-    if [[ $mode != demo && ${UI_INTRO_SHOWN:-no} == yes ]]; then
-        return 0
+    local frame
+    _ui_splash_available || return 0
+    for frame in '▰▱▱' '▰▰▱' '▰▰▰'; do
+        _ui_splash_eye "$frame"
+        if IFS= read -rsn 1 -t 0.25; then break; fi
+    done
+    printf '\r\033[2K'
+}
+
+_ui_menu_screen() {
+    local heading=$1 parent=$2 page=$3 intro=$4 status=''
+    if [[ $intro == demo ]]; then
+        ui_splash_intro
+    elif [[ $intro == default ]] && _ui_splash_available; then
+        printf '\033[H\033[2J'
+        _ui_splash_eye '▰▱▱'
+        ui_layout
+        _ui_splash_eye '▰▰▱'
+        # Keep the eye on screen while reading status. Preserve trailing line breaks.
+        status=$(ui_menu_status "$page" && printf '.')
+        _ui_splash_eye '▰▰▰'
     fi
-    if _ui_splash_env_blocked; then
-        UI_INTRO_SHOWN=yes
-        return 0
+    ui_screen "$heading" "$parent"
+    if [[ -n $status ]]; then
+        printf '%s' "${status%.}"
+    else
+        ui_menu_status "$page"
     fi
-    if [[ $mode == demo ]]; then
-        args+=(--demo)
-    fi
-    if [[ -n ${UI_VERSION:-} ]]; then
-        args+=(--version "$UI_VERSION")
-    fi
-    if read -r measured_rows measured_columns < <(stty size 2>/dev/null); then
-        if [[ $measured_rows =~ ^[1-9][0-9]*$ ]]; then rows=$measured_rows; fi
-        if [[ $measured_columns =~ ^[1-9][0-9]*$ ]]; then cols=$measured_columns; fi
-    fi
-    if (( cols < 50 || rows < 18 )); then
-        UI_INTRO_SHOWN=yes
-        if [[ $mode == demo ]]; then
-            _ui_splash_fallback demo
-        fi
-        return 0
-    fi
-    UI_INTRO_SHOWN=yes
-    if command -v python3 >/dev/null 2>&1 && [[ -r ${PROJECT_DIR:-}/lib/splash.py ]]; then
-        if (( ${#args[@]} > 0 )); then
-            python3 "$PROJECT_DIR/lib/splash.py" "${args[@]}" || status=$?
-        else
-            python3 "$PROJECT_DIR/lib/splash.py" || status=$?
-        fi
-        if (( status >= 128 )); then
-            return "$status"
-        fi
-        if (( status == 0 )); then
-            return 0
-        fi
-    fi
-    _ui_splash_fallback "$mode"
 }
 
 ui_screen() {
@@ -214,7 +167,7 @@ ui_network_confirmation() {
         ui_attention 'Enter · проверка новым SSH'
     else
         if [[ $mode != menu ]]; then ui_attention 'Оставьте этот SSH-сеанс открытым.'; fi
-        ui_attention 'В новом SSH-сеансе [6] → [3] или'
+        ui_attention 'В новом SSH-сеансе [4] → [3] или'
         ui_attention 'sudo remna-node-setup confirm'
     fi
     case "$remaining" in
@@ -524,31 +477,33 @@ select_selfsteal_server() {
 }
 
 MENU_ACTIONS=(
-    'main|1|Всё под ключ · полная установка ноды|install'
-    'main|2|Установка и настройка по частям|@components'
-    'main|3|Проверка и аудит работы ноды|@diagnostics'
-    'main|4|Проверка связи от панели к ноде|preflight'
-    'main|5|Обновления и актуальные версии|@updates'
-    'main|6|Снимки, подтверждение SSH и откат|@recovery'
-    'main|7|Где взять данные для установки|guide'
-    'components|1|Установить только ноду (без защиты)|install node-only'
-    'components|2|Self-steal · Nginx или Caddy (HTTPS)|selfsteal'
-    'components|3|Порты, UFW и защита SSH (Fail2Ban)|security'
-    'components|4|Сменить порт VPN (например 443)|vpn-port'
-    'components|5|Ускорение TCP (BBR и очередь fq)|bbr'
-    'components|6|Отключить или включить IPv6|ipv6'
-    'components|7|TrafficGuard (защита от сканеров)|update traffic-guard'
-    'components|8|Psiphon (Сайфон) · установка и настройка|psiphon'
-    'components|9|Шаблон Gemini для Remnawave (профиль)|psiphon profile'
-    'components|10|Восстановить автозапуск защиты (UFW/TG)|security boot'
-    'components|11|Шаблон Psiphon для Gemini и российских сайтов|psiphon profile --ru'
-    'diagnostics|1|Статус ноды и компонентов|status'
-    'diagnostics|2|Проверка портов, служб и автозапуска|doctor'
-    'diagnostics|3|Живой тест: Gemini, YouTube и Certbot|audit'
-    'diagnostics|4|Проверить DNS домена|dns'
-    'diagnostics|5|Логи ноды|logs'
-    'diagnostics|6|Проверить ответ Gemini через Psiphon|psiphon check'
-    'diagnostics|7|Сменить IP или регион Psiphon|psiphon connection'
+    'main|1|Нода|@node'
+    'main|2|Psiphon и Gemini|@psiphon'
+    'main|3|Обновления|@updates'
+    'main|4|Восстановление|@recovery'
+    'node|1|Всё под ключ · полная установка ноды|install'
+    'node|2|Установить только ноду (без защиты)|install node-only'
+    'node|3|Настроить компоненты|@components'
+    'node|4|Проверки и аудит|@diagnostics'
+    'node|5|Где взять данные для установки|guide'
+    'components|1|Self-steal · Nginx или Caddy (HTTPS)|selfsteal'
+    'components|2|Порты, UFW и защита SSH (Fail2Ban)|security'
+    'components|3|Сменить порт VPN (например 443)|vpn-port'
+    'components|4|Ускорение TCP (BBR и очередь fq)|bbr'
+    'components|5|Отключить или включить IPv6|ipv6'
+    'components|6|TrafficGuard (защита от сканеров)|update traffic-guard'
+    'components|7|Восстановить автозапуск защиты (UFW/TG)|security boot'
+    'diagnostics|1|Проверка связи от панели к ноде|preflight'
+    'diagnostics|2|Статус ноды и компонентов|status'
+    'diagnostics|3|Проверка портов, служб и автозапуска|doctor'
+    'diagnostics|4|Живой тест: Gemini, YouTube и Certbot|audit'
+    'diagnostics|5|Проверить DNS домена|dns'
+    'diagnostics|6|Логи ноды|logs'
+    'psiphon|1|Проверить ответ Gemini через Psiphon|psiphon check'
+    'psiphon|2|Сменить IP или регион Psiphon|psiphon connection'
+    'psiphon|3|Установка и настройка Psiphon|psiphon'
+    'psiphon|4|Шаблон Gemini для Remnawave (профиль)|psiphon profile'
+    'psiphon|5|Шаблон Psiphon для Gemini и российских сайтов|psiphon profile --ru'
     'recovery|1|Сохранить снимок настроек|backup'
     'recovery|2|Восстановить снимок|restore'
     'recovery|3|Подтвердить сетевые настройки (SSH)|confirm'
@@ -627,24 +582,26 @@ _ui_dispatch_install() (
 )
 
 show_menu() {
-    local page=main parent title heading choice row section index label action notice=${1-} id snapshots installed_version
+    local intro=${2:-off}
+    local page=main back parent title heading choice row section index label action notice=${1-} id snapshots installed_version
     local notice_color=${UI_OK:-$UI_BOLD} result pause_mode
     local -a command=()
     while ui_menu_session_current; do
+        back=main
+        parent='Меню'
         case "$page" in
-            main) title='Главное меню' ;;
-            components) title='Установка и настройка по частям' ;;
-            diagnostics) title='Проверка и аудит работы ноды' ;;
-            recovery) title='Снимки, подтверждение и откат' ;;
-            updates) title='Обновления и актуальные версии' ;;
+            main) title='Главное меню'; parent= ;;
+            node) title='Нода' ;;
+            components) title='Настроить компоненты'; back=node; parent='Нода' ;;
+            diagnostics) title='Проверки и аудит'; back=node; parent='Нода' ;;
+            psiphon) title='Psiphon и Gemini' ;;
+            updates) title='Обновления' ;;
+            recovery) title='Восстановление' ;;
         esac
-        parent=
         heading=$title
         if [[ $page == main ]]; then heading=; fi
-        if [[ $page != main ]]; then parent='Меню'; fi
-        ui_screen "$heading" "$parent"
-        if [[ $page == main ]]; then _ui_eye_intro; fi
-        ui_menu_status "$page"
+        _ui_menu_screen "$heading" "$parent" "$page" "$intro"
+        intro=off
 
         local -A labels=() actions=()
         for row in "${MENU_ACTIONS[@]}"; do
@@ -652,21 +609,6 @@ show_menu() {
             [[ $section == "$page" ]] || continue
             labels[$index]=$label
             actions[$index]=$action
-            if [[ $page == main ]]; then
-                case "$index" in
-                    1) printf '  %sУСТАНОВКА И НАСТРОЙКА%s\n' "$UI_BOLD" "$UI_RESET" ;;
-                    3)
-                        if [[ $UI_COMPACT != yes ]]; then
-                            printf '\n  %sПРОВЕРКА И СЕТЬ%s\n' "$UI_BOLD" "$UI_RESET"
-                        fi
-                        ;;
-                    5)
-                        if [[ $UI_COMPACT != yes ]]; then
-                            printf '\n  %sОБСЛУЖИВАНИЕ%s\n' "$UI_BOLD" "$UI_RESET"
-                        fi
-                        ;;
-                esac
-            fi
             ui_menu_key "$index" "$label"
         done
         if [[ $UI_COMPACT != yes ]]; then printf '\n'; fi
@@ -686,7 +628,7 @@ show_menu() {
         if [[ $choice == [qQ] ]]; then return 0; fi
         if [[ $choice == 0 ]]; then
             if [[ $page == main ]]; then return 0; fi
-            page=main
+            page=$back
             continue
         fi
         if [[ ! $choice =~ ^[1-9][0-9]*$ ]] || [[ -z ${actions[$choice]+x} ]]; then
@@ -722,9 +664,9 @@ show_menu() {
         result=0
         pause_mode=
         case "$page:$action" in
-            'diagnostics:psiphon check') psiphon_check_menu || result=$? ;;
-            'diagnostics:psiphon connection') psiphon_connection_menu || result=$? ;;
-            main:install|components:*|'updates:update node')
+            'psiphon:psiphon check') psiphon_check_menu || result=$? ;;
+            'psiphon:psiphon connection') psiphon_connection_menu || result=$? ;;
+            node:install|'node:install node-only'|components:*|psiphon:*|'updates:update node')
                 pause_mode=main
                 _ui_dispatch_install "${command[@]}" || result=$?
                 if (( result == 130 )); then

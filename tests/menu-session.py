@@ -92,7 +92,7 @@ RELEASE_COMMAND=$PROJECT_DIR/remna-node-setup
 
     with terminal(program, "__ssh-menu", TICKET) as (old, fd, expect, slave):
         expect(MENU)
-        os.write(fd, b"2\n8\n")
+        os.write(fd, b"2\n3\n")
         expect("Регион Psiphon")
         os.write(fd, b"N")
         if os.geteuid() == 0:
@@ -105,7 +105,7 @@ RELEASE_COMMAND=$PROJECT_DIR/remna-node-setup
             assert old.wait(timeout=3) == 0
             os.write(fd, b"\n")
             assert os.read(slave, 1024) == b"\n"
-            os.write(new_fd, b"1\n")
+            os.write(new_fd, b"1\n1\n")
             opened("SECRET_KEY")
             os.write(new_fd, b"\x1b[200~partial-secret")
             with terminal(program) as (third, third_fd, ready, _):
@@ -114,7 +114,7 @@ RELEASE_COMMAND=$PROJECT_DIR/remna-node-setup
                 assert new.wait(timeout=3) == 0
                 assert termios.tcgetattr(new_fd)[3] & termios.ECHO
                 marker = (state / "menu-session").read_text()
-                os.write(third_fd, b"5\n7\n")
+                os.write(third_fd, b"3\n7\n")
                 ready("Обновить скрипт")
                 ready(MENU)
                 ready(MENU)
@@ -124,7 +124,7 @@ RELEASE_COMMAND=$PROJECT_DIR/remna-node-setup
 
     with terminal(program) as (old, fd, expect, _):
         expect(MENU)
-        os.write(fd, b"6\n4\n")
+        os.write(fd, b"4\n4\n")
         expect("ROLLBACK-START")
         with terminal(program) as (new, new_fd, opened, _):
             opened(MENU)

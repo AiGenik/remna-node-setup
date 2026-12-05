@@ -483,7 +483,7 @@ install_wizard() {
         if [[ $install_node == no ]]; then ui_install_phase node_prepare_docker || return; fi
         if ! psiphon_setup_phase ui_install_phase; then
             ui_install_checkpoint || return
-            warn 'Этап Gemini не завершён. Открыть его снова можно в [2] → [8].'
+            warn 'Этап Gemini не завершён. Открыть его снова можно в [2] → [3].'
             if [[ $UI_CLEAR == yes ]] && has_scope "$scope" network; then ui_network_confirmation; fi
             return 1
         fi
@@ -492,7 +492,7 @@ install_wizard() {
     if [[ $auto_updates == yes ]]; then
         if ! ui_install_phase auto_update_configure enable; then
             ui_install_checkpoint || return
-            warn 'Не удалось включить автообновления. Повторите в [5] → [9].'
+            warn 'Не удалось включить автообновления. Повторите в [3] → [9].'
             if [[ $UI_CLEAR == yes ]] && has_scope "$scope" network; then ui_network_confirmation; fi
             return 1
         fi
@@ -574,15 +574,17 @@ configure_security() {
     run_change "$scope" apply_security_settings "$refresh"
 }
 
-apply_bbr() {
+_apply_bbr_settings() {
     bbr_apply || return
     if bbr_active; then ENABLE_BBR=yes; else ENABLE_BBR=no; fi
-    save_config
+}
+
+apply_bbr() {
+    _apply_bbr_settings && save_config
 }
 
 configure_bbr() {
     require_config || return
-    ENABLE_BBR=yes
     run_change 'config bbr' apply_bbr
 }
 
@@ -592,8 +594,12 @@ apply_ipv6() {
 }
 
 configure_ipv6() {
-    local action=${1-} desired scope='config ipv6' answer
     require_config || return
+    change_ipv6 "${1-}" apply_ipv6
+}
+
+change_ipv6() {
+    local action=$1 apply_settings=$2 desired scope='config ipv6' answer
     case "$action" in
         status) ipv6_status; return ;;
         disable) desired=yes ;;
@@ -617,12 +623,12 @@ configure_ipv6() {
     if declare -F _selfsteal_nginx_owned_config >/dev/null && _selfsteal_nginx_owned_config; then
         scope+=' selfsteal'
     fi
-    run_change "$scope" apply_ipv6 "$desired"
+    run_change "$scope" "$apply_settings" "$desired"
 }
 
 repair_security_boot() {
     local consent
-    security_ufw_active || { fail 'Сначала включите UFW в [2] → [3] «Порты, UFW и защита SSH».'; return 1; }
+    security_ufw_active || { fail 'Сначала включите UFW через [1] → [3] → [2] «Порты, UFW и защита SSH».'; return 1; }
     if [[ ${UI_INTERACTIVE:-no} == yes ]]; then
         consent=$(yes_no '  Восстановить автозапуск защитных служб?' n) || return
         [[ $consent == yes ]] || return 0
@@ -647,7 +653,7 @@ configure_traffic_guard() {
     local consent
     require_config || return
     [[ -n ${ADMIN_IP:-}${ADMIN_IPS:-} ]] || { fail 'Укажите доверенный адрес при запуске мастера.'; return 1; }
-    security_ufw_active || { fail 'Сначала включите UFW через [2] → [3] «Порты, UFW и защита SSH».'; return 1; }
+    security_ufw_active || { fail 'Сначала включите UFW через [1] → [3] → [2] «Порты, UFW и защита SSH».'; return 1; }
     consent=$(yes_no 'Проверить и применить свежую версию и базу TrafficGuard?' n) || return
     [[ $consent == yes ]] || return 0
     apt_install_missing ca-certificates curl python3 ipset iptables || return
@@ -754,11 +760,11 @@ update_node() {
         NODE_VERSION=$(_node_choose_version "$NODE_VERSION") || return
         select_version=yes
     elif [[ -n $NODE_VERSION ]]; then
-        info "Версия ноды $NODE_VERSION закреплена. Изменить её можно в [5] → [3]."
+        info "Версия ноды $NODE_VERSION закреплена. Изменить её можно в [3] → [3]."
         return 0
     fi
     if [[ $ENABLE_SECURITY == yes ]] && ! security_ufw_active; then
-        fail 'Включите управляемый UFW через [2] → [3] «Порты, UFW и защита SSH».'
+        fail 'Включите управляемый UFW через [1] → [3] → [2] «Порты, UFW и защита SSH».'
         return 1
     fi
     node_preflight || return
@@ -1020,7 +1026,7 @@ audit_live() {
     if [[ -r /proc/sys/net/ipv6/conf/all/disable_ipv6 && $(< /proc/sys/net/ipv6/conf/all/disable_ipv6) == 1 ]]; then
         info 'IPv6 · отключён (трафик идёт стабильно по IPv4).'
     else
-        warn 'IPv6 · не отключён (при желании отключите в [2] → [6]).'
+        warn 'IPv6 · не отключён (при желании отключите в [1] → [3] → [5]).'
     fi
 
     if command -v certbot >/dev/null 2>&1; then

@@ -304,7 +304,7 @@ traffic_guard_status() {
         info "TrafficGuard $(< "$version_file") включён$suffix."
         if ! systemctl is-enabled --quiet antiscan-ipset-restore.service ||
             ! systemctl is-enabled --quiet antiscan-move-rules.service; then
-            warn 'Автозапуск TrafficGuard не подтверждён. Откройте [2] → [10] «Восстановить автозапуск защиты».'
+            warn 'Автозапуск TrafficGuard не подтверждён. Откройте [1] → [3] → [7] «Восстановить автозапуск защиты».'
             if [[ ${1-} == required ]]; then return 1; fi
         fi
     else

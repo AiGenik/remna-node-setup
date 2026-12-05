@@ -218,7 +218,7 @@ _updates_print_row() {
 
 show_versions() {
     local tool_cur tool_lat repo='AiGenik/remna-node-setup'
-    local node_cur='не установлен' node_lat='недоступно' node_img
+    local node_cur='не установлен' node_lat='недоступно' node_img node_status=''
     local tg_cur='не установлен' tg_lat='недоступно'
     local psi_cur='не установлен' psi_lat='недоступно' psi_marker
     local pkg pkg_cur pkg_lat pkg_status
@@ -238,6 +238,12 @@ show_versions() {
             node_cur=${node_cur#v}
         fi
         [[ -n $node_cur ]] || node_cur='установлен'
+        if (
+            NODE_VERSION=''
+            load_config 2>/dev/null && [[ -n $NODE_VERSION ]]
+        ); then
+            node_status='Закреплена'
+        fi
     elif declare -F _node_external_inspect >/dev/null && _node_external_inspect; then
         node_cur=${_NODE_EXT_VERSION:-внешний}
     fi
@@ -275,7 +281,7 @@ show_versions() {
     printf '  %s %s %s %s\n' \
         '────────────────────────' '──────────────────' '──────────────────' '─────────────────'
     _updates_print_row 'remna-node-setup' "${tool_cur#v}" "${tool_lat#v}"
-    _updates_print_row 'Remnawave Node / Xray' "$node_cur" "$node_lat"
+    _updates_print_row 'Remnawave Node / Xray' "$node_cur" "$node_lat" "$node_status"
     _updates_print_row 'TrafficGuard' "$tg_cur" "$tg_lat"
     _updates_print_row 'Psiphon (vps-psiphon)' "$psi_cur" "$psi_lat"
     for pkg in nginx certbot ufw fail2ban docker-ce; do

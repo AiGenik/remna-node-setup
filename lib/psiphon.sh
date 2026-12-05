@@ -305,7 +305,7 @@ psiphon_check_gemini() (
     local port=${1:-} mode=${2:-check} report=${3:-} region checked_region output status=0 verdict result message
     local gate=$STATE_DIR/gemini-check.lock fd=${4:-} expected_ip=${5:-} now deadline reason keep_deadline=no
     if [[ -z $port ]]; then
-        port=$(psiphon_active_port) || { warn 'Сначала настройте Psiphon в [2] → [8].'; return 4; }
+        port=$(psiphon_active_port) || { warn 'Сначала настройте Psiphon в [2] → [3].'; return 4; }
     fi
     if ! valid_port "$port" || [[ ! -f $_psiphon_environment || $(_psiphon_env_port) != "$port" ]]; then
         warn 'Порт в настройках Psiphon не соответствует проверяемому туннелю.'
@@ -879,13 +879,13 @@ psiphon_check_menu() (
     psiphon_check_gemini '' check setup-result || result=$?
     case $result in
         21|22) ;;
-        3) info 'Действия с выходом Psiphon доступны в [3] → [7].'; return "$result" ;;
+        3) info 'Действия с выходом Psiphon доступны в [2] → [2].'; return "$result" ;;
         *) return "$result" ;;
     esac
     if [[ ${UI_INTERACTIVE:-no} != yes ]] || ! psiphon_is_managed; then return "$result"; fi
     region=$(_psiphon_env_region) || return 1
     if [[ -z $region ]]; then
-        info 'В режиме auto страна не задана. Выбрать её можно в [3] → [7].'
+        info 'В режиме auto страна не задана. Выбрать её можно в [2] → [2].'
         return "$result"
     fi
     consent=$(yes_no "Переподключить Psiphon в $region и проверить IP и Gemini?" n) || return "$result"
@@ -896,7 +896,7 @@ psiphon_check_menu() (
 psiphon_connection_menu() (
     local region choice
     if ! psiphon_is_managed; then
-        fail 'Смена выхода доступна для Psiphon, настроенного мастером в [2] → [8].'
+        fail 'Смена выхода доступна для Psiphon, настроенного мастером в [2] → [3].'
         return 1
     fi
     region=$(_psiphon_env_region) || return 1
