@@ -44,6 +44,44 @@ source "$PROJECT_DIR/lib/transaction.sh"
 # shellcheck source=lib/manager.sh
 source "$PROJECT_DIR/lib/manager.sh"
 
+# Loading an older file clears the selection. Saving unrelated settings keeps an explicit pin.
+(
+    CONFIG_DIR="$fixture/version-config"
+    mkdir "$CONFIG_DIR"
+    cat > "$CONFIG_DIR/node.json" <<'JSON'
+{"schema":1,"node_domain":"","node_port":3003,"panel_ips":"192.0.2.10","ssh_port":22,
+ "admin_ips":"192.0.2.20","selfsteal":"no","bbr":"no","traffic_guard":"no"}
+JSON
+    NODE_VERSION=2.4.1
+    load_config
+    [[ -z $NODE_VERSION && $NODE_PORT == 3003 ]]
+    save_config
+    jq -e 'has("node_version") | not' "$CONFIG_DIR/node.json" >/dev/null
+
+    NODE_VERSION=2.4.1
+    save_config
+    NODE_VERSION=
+    load_config
+    [[ $NODE_VERSION == 2.4.1 ]]
+    VPN_PORTS='9443/tcp' save_config
+    jq -e '.node_version == "2.4.1" and .vpn_ports == "9443/tcp"' "$CONFIG_DIR/node.json" >/dev/null
+    cp -- "$CONFIG_DIR/node.json" "$fixture/pinned.json"
+    NODE_VERSION=latest
+    if save_config 2>/dev/null; then exit 1; fi
+    cmp -- "$fixture/pinned.json" "$CONFIG_DIR/node.json"
+
+    for bad in 'true' 'null' '2' '[]' '{}' '""' '"latest"' '"v2.4.1"' '"02.4.1"' '"2.4.1-rc.1"' \
+            '"2.4.1\n"' '"2.4.1\u0000"'; do
+        jq --argjson bad "$bad" '.node_version = $bad' "$fixture/pinned.json" > "$CONFIG_DIR/node.json"
+        if load_config 2>/dev/null; then exit 1; fi
+    done
+    cp -- "$fixture/pinned.json" "$CONFIG_DIR/node.json"
+    load_config
+    NODE_VERSION=
+    save_config
+    jq -e 'has("node_version") | not' "$CONFIG_DIR/node.json" >/dev/null
+)
+
 export SELFSTEAL_NGINX_CONF_DIR="$fixture/nginx/conf.d"
 export SELFSTEAL_NGINX_SITES_DIR="$fixture/nginx/sites-enabled"
 export SELFSTEAL_RENEWAL_DIR="$fixture/letsencrypt/renewal"

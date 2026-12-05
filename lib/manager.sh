@@ -198,6 +198,11 @@ prepare_install_host() {
     release_wait_for_apt && ui_install_checkpoint && apt_install_missing ca-certificates curl python3 iproute2
 }
 
+_node_choose_version() {
+    info 'Введённый тег закрепляет версию. latest разрешает обновлять ноду.' >&2
+    wizard_input 'Версия Remnawave Node (latest или тег X.Y.Z)' "${1:-latest}" node_version_input
+}
+
 install_wizard() {
     local mode=${1:-full} scope=config consent detected_port result=0
     local steps=3 node_steps=2 components=''
@@ -206,7 +211,7 @@ install_wizard() {
     local apply_host=no
     local gemini=no psiphon_ru=no gemini_default=yes auto_updates=no auto_default=yes ipv6_default=yes
     local selfsteal_default=yes bbr_default=yes tg_default=yes
-    local PSIPHON_REGION PSIPHON_PORT
+    local PSIPHON_REGION PSIPHON_PORT NODE_VERSION=''
     # shellcheck disable=SC2034 # The progress renderer reads the current wizard title.
     local UI_INSTALL_TITLE='Установка ноды'
     local UI_PROGRESS_DONE=0
@@ -426,7 +431,13 @@ install_wizard() {
             if [[ $consent != yes ]]; then info 'Установка отменена.'; return 0; fi
         fi
     fi
+    if [[ $install_node == yes && $UI_INTERACTIVE == yes ]]; then
+        NODE_VERSION=$(_node_choose_version "$NODE_VERSION") || return
+    fi
     ui_step "$steps" 'Проверка настроек' "$steps"
+    if [[ $install_node == yes ]]; then
+        info "  Версия ноды · ${NODE_VERSION:-последняя стабильная}"
+    fi
     if [[ -n $NODE_DOMAIN ]]; then info "  Адрес      $NODE_DOMAIN"; fi
     if [[ $install_node == yes ]]; then info "  Node Port  $NODE_PORT/tcp"; fi
     if [[ $install_security == yes ]]; then
@@ -448,7 +459,7 @@ install_wizard() {
     [[ $consent == yes ]] || { info 'Установка отменена.'; return 0; }
     if [[ $UI_CLEAR == yes ]]; then ui_install_progress "$UI_PROGRESS_DONE"; else ui_screen "$UI_INSTALL_TITLE"; fi
     if [[ $install_node == yes ]]; then
-        image=$(node_release_image) || return
+        image=$(node_release_image "$NODE_VERSION") || return
         ui_install_phase node_prepare_image "$image" || return
     fi
     if [[ $install_security == yes ]]; then
@@ -732,19 +743,27 @@ update_system_packages() {
 }
 
 update_node() {
-    local image installed
+    local mode=${1:-force} image installed NODE_VERSION=''
+    local select_version=no
     if ! _node_owned_config && _node_external_inspect; then
-        node_external_update "${1:-force}"
+        node_external_update "$mode"
         return
     fi
     require_config || return
+    if [[ $mode == force && ${UI_INTERACTIVE:-no} == yes ]]; then
+        NODE_VERSION=$(_node_choose_version "$NODE_VERSION") || return
+        select_version=yes
+    elif [[ -n $NODE_VERSION ]]; then
+        info "Версия ноды $NODE_VERSION закреплена. Изменить её можно в [5] → [3]."
+        return 0
+    fi
     if [[ $ENABLE_SECURITY == yes ]] && ! security_ufw_active; then
         fail 'Включите управляемый UFW через [2] → [3] «Порты, UFW и защита SSH».'
         return 1
     fi
     node_preflight || return
-    image=$(node_release_image) || return
-    if [[ ${1-} == if-needed ]]; then
+    image=$(node_release_image "$NODE_VERSION") || return
+    if [[ $mode == if-needed ]]; then
         installed=$(jq -er '.services.remnanode.image' "$NODE_DIR/compose.yaml") || return
         if [[ $image == "$installed" ]] && node_verify; then
             info 'Нода актуальна.'
@@ -752,7 +771,15 @@ update_node() {
         fi
     fi
     node_prepare_image "$image" || return
-    run_change node node_apply "$image"
+    if [[ $select_version == yes ]]; then
+        run_change 'config node' _node_apply_selected_version "$image"
+    else
+        run_change node node_apply "$image"
+    fi
+}
+
+_node_apply_selected_version() {
+    node_apply "$1" && save_config
 }
 
 _legacy_host_detected() {
@@ -818,7 +845,7 @@ do_restore() {
 }
 
 status_all() {
-    local id
+    local id NODE_VERSION=''
     id=$(pending_id) || return
     if [[ -n $id ]]; then ui_network_confirmation; fi
     if ! load_config && ! load_host_settings; then
@@ -849,6 +876,9 @@ status_all() {
         return 0
     fi
     node_status || :
+    if [[ -n $NODE_VERSION && -n $NODE_PORT ]] && _node_owned_config; then
+        info "Версия ноды закреплена · $NODE_VERSION."
+    fi
     if [[ $ENABLE_SELFSTEAL == yes ]] ||
        { declare -F _selfsteal_external_detect >/dev/null && _selfsteal_external_detect; }; then
         selfsteal_status || :

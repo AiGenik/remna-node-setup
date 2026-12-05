@@ -29,6 +29,10 @@ jq 'del(.manifests[1])' "$fixture/complete.json" > "$fixture/amd64.json"
 
 manifest=$fixture/complete.json
 latest='{"draft":false,"prerelease":false,"tag_name":"v9.3.4"}'
+bare_status=404
+prefixed_status=200
+bare_release='{"draft":false,"prerelease":false,"tag_name":"9.3.4"}'
+prefixed_release=$latest
 hash=$(sha256sum < "$manifest")
 selected="remnawave/node:v9.3.4@sha256:${hash%% *}"
 
@@ -48,8 +52,17 @@ _node_metadata_get() {
     case "$url" in
         https://api.github.com/repos/remnawave/node/releases/latest)
             printf '%s\n' "$latest" ;;
+        https://api.github.com/repos/remnawave/node/releases/tags/9.3.4)
+            printf '%s\n' "$bare_release" > "$output"
+            printf '%s' "$bare_status"
+            ;;
+        https://api.github.com/repos/remnawave/node/releases/tags/v9.3.4)
+            printf '%s\n' "$prefixed_release" > "$output"
+            printf '%s' "$prefixed_status"
+            ;;
         https://auth.docker.io/token)
             printf '%s\n' '{"token":"registry-fixture"}' ;;
+        https://registry-1.docker.io/v2/remnawave/node/manifests/9.3.4|\
         https://registry-1.docker.io/v2/remnawave/node/manifests/v9.3.4)
             [[ $auth == 'Authorization: Bearer registry-fixture' ]] || return 1
             [[ ${registry_down:-no} != yes ]] || return 22
@@ -76,6 +89,37 @@ PY
 
 [[ $(node_release_image) == "$selected" ]]
 
+[[ $(node_version_input latest) == '' ]]
+[[ $(node_version_input v9.3.4) == 9.3.4 ]]
+for invalid in 9.03.4 9.3 9.3.4-rc1 ../9.3.4 remnawave/node:9.3.4; do
+    if node_release_image "$invalid" 2>/dev/null; then exit 1; fi
+done
+
+bare_endpoint=https://api.github.com/repos/remnawave/node/releases/tags/9.3.4
+prefixed_endpoint=https://api.github.com/repos/remnawave/node/releases/tags/v9.3.4
+: > "$fixture/requests"
+[[ $(node_release_image 9.3.4) == "$selected" ]]
+[[ $(head -n 2 "$fixture/requests") == "$bare_endpoint"$'\n'"$prefixed_endpoint" ]]
+bare_status=200
+: > "$fixture/requests"
+[[ $(node_release_image v9.3.4) == "remnawave/node:9.3.4@sha256:${hash%% *}" ]]
+[[ $(head -n 1 "$fixture/requests") == "$bare_endpoint" ]]
+if grep -Fxq "$prefixed_endpoint" "$fixture/requests"; then exit 1; fi
+for rejected in '{"draft":true,"prerelease":false,"tag_name":"9.3.4"}' \
+                '{"draft":false,"prerelease":true,"tag_name":"9.3.4"}' \
+                '{"draft":false,"prerelease":false,"tag_name":"9.4.0"}'; do
+    : > "$fixture/requests"
+    if bare_release="$rejected" node_release_image 9.3.4 2>/dev/null; then exit 1; fi
+    [[ $(< "$fixture/requests") == "$bare_endpoint" ]]
+done
+: > "$fixture/requests"
+if bare_status=429 node_release_image 9.3.4 2>/dev/null; then exit 1; fi
+[[ $(< "$fixture/requests") == "$bare_endpoint" ]]
+: > "$fixture/requests"
+if bare_status=404 prefixed_status=404 node_release_image 9.3.4 2>/dev/null; then exit 1; fi
+[[ $(< "$fixture/requests") == "$bare_endpoint"$'\n'"$prefixed_endpoint" ]]
+bare_status=404
+
 latest='{"draft":false,"prerelease":true,"tag_name":"v9.3.4"}'
 if node_release_image 2>/dev/null; then exit 1; fi
 latest='{"draft":false,"prerelease":false,"tag_name":"v9.3.4-rc1"}'
@@ -96,6 +140,11 @@ manifest=$fixture/complete.json
 _node_render_compose "remnawave/node:9.4.0@sha256:$arm64"
 if node_release_image 2>/dev/null; then exit 1; fi
 [[ $(< "$fixture/requests") == https://api.github.com/repos/remnawave/node/releases/latest ]]
+: > "$fixture/requests"
+if node_release_image 9.3.4 2>/dev/null; then exit 1; fi
+[[ ! -s $fixture/requests ]]
+_node_render_compose "$selected"
+[[ $(node_release_image 9.3.4) == "$selected" && ! -s $fixture/requests ]]
 
 # Existing distribution engines should gain their own Compose plugin without
 # replacing Docker or mixing package repositories.

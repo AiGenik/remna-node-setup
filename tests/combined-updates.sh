@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+project_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 # shellcheck source=lib/common.sh
-source "$project/lib/common.sh"
+source "$project_dir/lib/common.sh"
 # shellcheck source=lib/updates.sh
-source "$project/lib/updates.sh"
+source "$project_dir/lib/updates.sh"
 # shellcheck source=lib/psiphon-profile.sh
-source "$project/lib/psiphon-profile.sh"
+source "$project_dir/lib/psiphon-profile.sh"
 fixture=$(mktemp -d)
 trap 'rm -rf -- "$fixture"' EXIT
 CONFIG_DIR="$fixture/etc"
@@ -89,6 +89,81 @@ if grep -q '^node-' "$trace"; then exit 1; fi
 : > "$trace"
 external_node=yes apply_combined_updates manual 0 >/dev/null
 grep -Fxq 'node-if-needed' "$trace"
+
+# Exercise the real version policy and transaction with synthetic images.
+# shellcheck disable=SC2317 # The manager calls these fixtures from sourced modules.
+test_node_version_policy() (
+    # shellcheck source=lib/node.sh
+    source "$project_dir/lib/node.sh"
+    # shellcheck source=lib/manager.sh
+    source "$project_dir/lib/manager.sh"
+    NODE_DIR=$fixture/managed-node
+    NODE_SECRET=$CONFIG_DIR/node.secret
+    mkdir "$NODE_DIR"
+    # shellcheck source=lib/transaction.sh
+    source "$project_dir/lib/transaction.sh"
+    image_file=$NODE_DIR/compose.yaml
+    policy=$fixture/policy
+    snapshot=$fixture/version-snapshot
+    mkdir "$snapshot"
+    printf '3.4.4\n' > "$policy"
+    local policy_trace=$fixture/node-policy-trace
+    : > "$policy_trace"
+    write_image() { jq -n --arg image "$1" '{services:{remnanode:{image:$image}}}' > "$image_file"; }
+    initial_image=$(printf 'remnawave/node:3.4.4@sha256:%064d' 1)
+    write_image "$initial_image"
+    load_config() { NODE_VERSION=$(<"$policy"); NODE_PORT=3000; ENABLE_SECURITY=no; ENABLE_TRAFFIC_GUARD=yes; }
+    save_config() { printf '%s\n' "$NODE_VERSION" > "$policy" && [[ ${FAIL_SAVE:-no} == no ]]; }
+    _node_owned_config() { return 0; }
+    psiphon_update() { printf 'psiphon\n' >> "$policy_trace"; }
+    node_verify() { printf 'verify\n' >> "$policy_trace"; }
+    node_preflight() { printf 'preflight\n' >> "$policy_trace"; }
+    node_release_image() {
+        printf 'resolve %s\n' "${1:-latest}" >> "$policy_trace"
+        printf 'remnawave/node:%s@sha256:%064d\n' "${1:-3.4.6}" 2
+    }
+    node_prepare_image() { printf 'prepare\n' >> "$policy_trace"; }
+    node_apply() {
+        printf 'apply\n' >> "$policy_trace"
+        write_image "$1" && [[ ${FAIL_APPLY:-no} == no ]]
+    }
+    capture_snapshot() {
+        [[ $1 == 'config node' || $1 == node ]] || return 1
+        cp -- "$policy" "$image_file" "$snapshot"
+        printf '%s\n' "$snapshot"
+    }
+    restore_snapshot() {
+        cp -- "$snapshot/policy" "$policy"
+        cp -- "$snapshot/compose.yaml" "$image_file"
+        printf 'rollback\n' >> "$policy_trace"
+    }
+    system_package_update_plan() { :; }
+    guard_matches=yes
+    UI_INTERACTIVE=no
+    apply_combined_updates auto 0 > "$fixture/pinned-notice"
+    grep -Fq 'Версия ноды 3.4.4 закреплена' "$fixture/pinned-notice"
+    apply_combined_updates manual 0 >/dev/null
+    update_node force >/dev/null
+    [[ $(<"$policy_trace") == $'psiphon\npsiphon' && $(<"$policy") == 3.4.4 ]]
+    [[ $(jq -er '.services.remnanode.image' "$image_file") == "$initial_image" ]]
+
+    UI_INTERACTIVE=yes
+    for failure in FAIL_APPLY FAIL_SAVE; do
+        if env_output=$(export "$failure=yes"; update_node force <<< '3.4.5' 2>&1); then exit 1; fi
+        grep -Fq 'Восстанавливаю конфигурацию' <<< "$env_output"
+        [[ $(<"$policy") == 3.4.4 ]]
+        [[ $(jq -er '.services.remnanode.image' "$image_file") == "$initial_image" ]]
+    done
+    update_node force <<< 'v3.4.5' >/dev/null
+    [[ $(<"$policy") == 3.4.5 && $(jq -er '.services.remnanode.image' "$image_file") == remnawave/node:3.4.5@* ]]
+    update_node force <<< 'latest' >/dev/null
+    [[ -z $(<"$policy") && $(jq -er '.services.remnanode.image' "$image_file") == remnawave/node:3.4.6@* ]]
+    : > "$policy_trace"
+    apply_combined_updates auto 0 >/dev/null
+    grep -Fxq 'resolve latest' "$policy_trace"
+    if grep -Fxq apply "$policy_trace"; then exit 1; fi
+)
+test_node_version_policy
 
 # Standalone settings can contain a panel port without any installed node.
 rm -- "$CONFIG_DIR/node.json"

@@ -263,6 +263,43 @@ _node_latest_tag() {
         { fail 'GitHub не вернул стабильный тег Remnawave Node.'; return 1; }
 }
 
+node_version_input() {
+    local version=${1,,}
+    if [[ $version == latest ]]; then
+        printf '\n'
+        return 0
+    fi
+    version=${version#v}
+    valid_node_version "$version" ||
+        { fail 'Укажите стабильную версию Remnawave Node в формате X.Y.Z или latest.'; return 1; }
+    printf '%s\n' "$version"
+}
+
+_node_release_tag_for_version() (
+    local version=$1 tag status body
+    body=$(mktemp) || return 1
+    trap 'rm -f -- "$body"' EXIT
+
+    for tag in "$version" "v$version"; do
+        status=$(_node_metadata_get --no-fail --write-out '%{http_code}' --output "$body" \
+            --header 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/remnawave/node/releases/tags/$tag") ||
+            { fail "Не удалось проверить релиз Remnawave Node $version на GitHub."; return 1; }
+        case "$status" in
+            404) continue ;;
+            200)
+                jq -e --arg tag "$tag" '.draft == false and .prerelease == false and .tag_name == $tag' \
+                    "$body" >/dev/null ||
+                    { fail "GitHub не подтвердил стабильный релиз Remnawave Node $tag."; return 1; }
+                printf '%s\n' "$tag"
+                return 0
+                ;;
+            *) fail "GitHub вернул HTTP $status при проверке релиза Remnawave Node $tag."; return 1 ;;
+        esac
+    done
+    fail "Стабильный релиз Remnawave Node $version не найден на GitHub."
+)
+
 _node_registry_digest() (
     local tag=$1 stage token declared computed
     stage=$(mktemp -d) || return 1
@@ -306,9 +343,22 @@ _node_registry_digest() (
 )
 
 node_release_image() {
-    local tag digest
-    tag=$(_node_latest_tag) || return 1
-    _node_no_downgrade "${tag#v}" || return 1
+    local requested tag digest installed
+    requested=$(node_version_input "${1:-latest}") || return 1
+    if [[ -z $requested ]]; then
+        tag=$(_node_latest_tag) || return 1
+        _node_no_downgrade "${tag#v}" || return 1
+    else
+        _node_no_downgrade "$requested" || return 1
+        if _node_owned_config; then
+            installed=$(jq -er '.services.remnanode.image' "$NODE_DIR/compose.yaml") || return 1
+            if [[ $(_node_pinned_image_version "$installed") == "$requested" ]]; then
+                printf '%s\n' "$installed"
+                return 0
+            fi
+        fi
+        tag=$(_node_release_tag_for_version "$requested") || return 1
+    fi
     digest=$(_node_registry_digest "$tag") || return 1
     printf 'remnawave/node:%s@%s\n' "$tag" "$digest"
 }
@@ -322,7 +372,7 @@ _node_ensure_image_cached() {
 
 node_prepare_image() {
     local image=${1:-${NODE_SELECTED_IMAGE:-}} version
-    if [[ -z $image ]]; then image=$(node_release_image) || return 1; fi
+    if [[ -z $image ]]; then image=$(node_release_image "${NODE_VERSION:-latest}") || return 1; fi
     version=$(_node_pinned_image_version "$image") ||
         { fail 'Требуется стабильный образ remnawave/node с закреплённым SHA-256.'; return 1; }
     _node_no_downgrade "$version" || return 1
@@ -334,7 +384,7 @@ node_apply() {
     local image=${1:-${NODE_SELECTED_IMAGE:-}} version
     node_preflight || return 1
     if [[ -z $image ]]; then
-        image=$(node_release_image) || return 1
+        image=$(node_release_image "${NODE_VERSION:-latest}") || return 1
         node_prepare_image "$image" || return 1
     fi
     version=$(_node_pinned_image_version "$image") ||

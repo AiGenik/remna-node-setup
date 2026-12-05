@@ -391,25 +391,35 @@ ssh_context() {
     return 0
 }
 
+_node_version_pattern='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
+
+valid_node_version() {
+    [[ $1 =~ ^${_node_version_pattern}$ ]]
+}
+
 load_config() {
     local file=$CONFIG_DIR/node.json data
     [[ -r $file ]] || return 1
-    data=$(jq -er '
+    data=$(jq -er --arg version_pattern "$_node_version_pattern" '
       if .schema == 1 and (.node_port|type) == "number"
         and ((.ssh_port|type) == "number" or (.ssh_port == null and .security == "no"))
         and ((.security // "yes") | . == "yes" or . == "no")
         and ((.disable_ipv6 // "no") | . == "yes" or . == "no")
         and ((.vpn_ports // "") | type) == "string"
+        and (if has("node_version") then
+            (.node_version | type == "string" and test("\\A\($version_pattern)\\z"))
+          else true end)
       then [.node_domain, .node_port, .panel_ips, (.ssh_port // ""), .admin_ips, .selfsteal, .bbr, .traffic_guard,
             (.selfsteal_server // "caddy"), (.security // "yes"),
             (.vpn_ports // (if .security == "no" then "" else "443/tcp" end)),
             (if has("vpn_ports") then "yes" else "no" end),
+            (.node_version // ""),
             (.disable_ipv6 // "no")] | .[]
       else error("unsupported configuration")
       end' "$file") || return
     local fields
     mapfile -t fields <<< "$data"
-    [[ ${#fields[@]} == 13 && ${fields[8]} =~ ^(caddy|nginx)$ ]] || return 1
+    [[ ${#fields[@]} == 14 && ${fields[8]} =~ ^(caddy|nginx)$ ]] || return 1
     NODE_DOMAIN=${fields[0]}
     NODE_PORT=${fields[1]}
     PANEL_IPS=${fields[2]}
@@ -424,21 +434,27 @@ load_config() {
     VPN_PORTS=${fields[10]}
     # shellcheck disable=SC2034 # Consumed by security_prompt_vpn_ports.
     VPN_PORTS_SAVED=${fields[11]}
+    NODE_VERSION=${fields[12]}
     # shellcheck disable=SC2034 # Consumed by ipv6_apply and selfsteal.
-    DISABLE_IPV6=${fields[12]}
+    DISABLE_IPV6=${fields[13]}
 }
 
 save_config() {
-    local tmp
+    local tmp version=${NODE_VERSION:-}
+    if [[ -n $version ]] && ! valid_node_version "$version"; then
+        fail 'Некорректная закреплённая версия ноды.'
+        return 1
+    fi
     tmp=$(mktemp "$CONFIG_DIR/.node.XXXXXX") || return
     if ! jq -n --arg domain "$NODE_DOMAIN" --argjson port "$NODE_PORT" \
         --arg panel "$PANEL_IPS" --argjson ssh "${SSH_PORT:-null}" --arg admin "$ADMIN_IPS" \
         --arg selfsteal "$ENABLE_SELFSTEAL" --arg webserver "$SELFSTEAL_SERVER" \
         --arg bbr "$ENABLE_BBR" --arg traffic "$ENABLE_TRAFFIC_GUARD" \
         --arg security "${ENABLE_SECURITY:-yes}" --arg vpn "${VPN_PORTS-443/tcp}" \
-        --arg ipv6 "${DISABLE_IPV6:-no}" \
+        --arg ipv6 "${DISABLE_IPV6:-no}" --arg version "$version" \
         '{schema:1,node_domain:$domain,node_port:$port,panel_ips:$panel,ssh_port:$ssh,admin_ips:$admin,
-          selfsteal:$selfsteal,selfsteal_server:$webserver,bbr:$bbr,traffic_guard:$traffic,security:$security,vpn_ports:$vpn,disable_ipv6:$ipv6}' > "$tmp"; then
+          selfsteal:$selfsteal,selfsteal_server:$webserver,bbr:$bbr,traffic_guard:$traffic,security:$security,vpn_ports:$vpn,disable_ipv6:$ipv6}
+         | if $version != "" then .node_version = $version else . end' > "$tmp"; then
         rm -f -- "$tmp"
         return 1
     fi

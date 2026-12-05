@@ -25,6 +25,7 @@ set -euo pipefail
 source lib/common.sh
 source lib/ui.sh
 source lib/manager.sh
+source lib/node.sh
 source lib/security.sh
 source lib/standalone.sh
 source lib/psiphon.sh
@@ -63,7 +64,10 @@ security_preflight() { :; }
 node_preflight() { :; }
 selfsteal_preflight() { :; }
 selfsteal_panel_help() { :; }
-node_release_image() { printf 'remnawave/node:3.4.6@sha256:%064d\n' 0; }
+node_release_image() {
+    [[ ${1:-} == "${EXPECTED_NODE_VERSION:-}" ]] || return 1
+    printf 'remnawave/node:%s@sha256:%064d\n' "${1:-3.4.6}" 0
+}
 node_prepare_image() {
     if [[ ${FAIL_IMAGE:-no} == yes ]]; then
         printf 'TEST-ERROR-%s\n' {1..8} >&2
@@ -125,6 +129,7 @@ run_change() {
     fi
     "$@" || return 1
     load_config || return 1
+    [[ $NODE_VERSION == "${EXPECTED_NODE_VERSION:-}" ]] || return 1
     [[ $ENABLE_SECURITY == "$([[ $EXPECTED_MODE == full ]] && printf yes || printf no)" ]] || return 1
     touch "$STATE_DIR/node-applied" || return 1
     printf 'TEST-APPLIED\n'
@@ -166,7 +171,7 @@ fi
 
 class Terminal:
     def __init__(self, mode="full", fail_image=False, rows=24, columns=80, pending=False, no_color=False,
-                 panel_host="", slow_image=False, term="xterm-256color"):
+                 panel_host="", slow_image=False, term="xterm-256color", node_version=""):
         self.mode = mode
         self.fail_image = fail_image
         self.rows = rows
@@ -176,6 +181,7 @@ class Terminal:
         self.panel_host = panel_host
         self.slow_image = slow_image
         self.term = term
+        self.node_version = node_version
 
     def __enter__(self):
         self.fd, slave = pty.openpty()
@@ -183,6 +189,7 @@ class Terminal:
         self.output = b""
         env = {**ENV, "TERM": self.term, "EXPECTED_WEBSERVER": "nginx", "EXPECTED_MODE": self.mode,
                "EXPECTED_DOMAIN": "node.example.com" if self.mode == "full" else "",
+               "EXPECTED_NODE_VERSION": self.node_version,
                "FAIL_IMAGE": "yes" if self.fail_image else "no",
                "TEST_PENDING": "yes" if self.pending else "no", "TEST_PANEL_HOST": self.panel_host,
                "TEST_SLOW_IMAGE": "yes" if self.slow_image else "no"}
@@ -237,7 +244,7 @@ def without_ansi(screen):
     return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", screen).decode()
 
 
-with Terminal() as terminal:
+with Terminal(node_version="3.4.5") as terminal:
     opening = terminal.expect("Номер пункта →")
     assert opening.count(MENU_ENTER) == 1 and MENU_LEAVE not in opening
     screen = without_ansi(opening)
@@ -315,7 +322,12 @@ with Terminal() as terminal:
     assert "3333/tcp · панель → нода" in screen and "9443/tcp · VPN" in screen
     assert "С компьютера · rns (или remna-ssh --panel)" in screen
     terminal.enter()
+    terminal.expect("Версия Remnawave Node (latest или тег X.Y.Z) → [latest]")
+    terminal.enter("3.4.5-beta")
+    terminal.expect("Версия Remnawave Node (latest или тег X.Y.Z) → [latest]")
+    terminal.enter("v3.4.5")
     screen = terminal.expect("Начать установку? [Y/n]")
+    assert "Версия ноды · 3.4.5" in without_ansi(screen)
     assert KEY_MARKER.encode() not in screen
     assert b"3333" in screen and b"nginx" in screen and b"9443/tcp 2443/udp" in screen
     assert b"Psiphon (NL)" in screen and b"127.0.0.1:1081" in screen
@@ -454,12 +466,16 @@ def accept_minimal_install(terminal):
     terminal.type_text(TEST_KEY)
     terminal.expect(f"Введено {len(TEST_KEY)} симв.")
     terminal.enter()
+    terminal.expect("Версия Remnawave Node (latest или тег X.Y.Z) → [latest]")
+    terminal.enter(terminal.node_version)
     screen = terminal.expect("Начать установку? [Y/n]")
+    version = terminal.node_version or "последняя стабильная"
+    assert f"Версия ноды · {version}" in without_ansi(screen)
     assert b"UFW" not in screen and b"Fail2Ban" not in screen and b"Gemini" not in screen
     terminal.enter("y")
 
 
-with Terminal("node-only") as terminal:
+with Terminal("node-only", node_version="3.4.4") as terminal:
     accept_minimal_install(terminal)
     screen = terminal.expect("Enter — вернуться в меню")
     progress = without_ansi(screen)

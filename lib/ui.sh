@@ -555,7 +555,7 @@ MENU_ACTIONS=(
     'recovery|4|Откатить сетевые изменения|rollback'
     'updates|1|Актуальные версии (установлено / онлайн)|versions'
     'updates|2|Обновить всё (скрипт + нода + базы + пакеты)|update all'
-    'updates|3|Обновить ноду Remnawave (Xray/VLESS)|update node'
+    'updates|3|Обновить ноду или выбрать версию (Xray/VLESS)|update node'
     'updates|4|Обновить Psiphon (vps-psiphon)|update psiphon'
     'updates|5|Обновить TrafficGuard и список сканеров|update traffic-guard'
     'updates|6|Обновить системные пакеты (Nginx, Certbot...)|update packages'
@@ -724,12 +724,16 @@ show_menu() {
         case "$page:$action" in
             'diagnostics:psiphon check') psiphon_check_menu || result=$? ;;
             'diagnostics:psiphon connection') psiphon_connection_menu || result=$? ;;
-            main:install|components:*)
+            main:install|components:*|'updates:update node')
                 pause_mode=main
                 _ui_dispatch_install "${command[@]}" || result=$?
                 if (( result == 130 )); then
                     page=main
-                    notice='Установка прервана.'
+                    if [[ $action == 'update node' ]]; then
+                        notice='Смена версии отменена.'
+                    else
+                        notice='Установка прервана.'
+                    fi
                     notice_color=${UI_MUTED:-$UI_BOLD}
                     continue
                 fi

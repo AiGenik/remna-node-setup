@@ -63,7 +63,7 @@ update_combined_network() {
 
 apply_combined_updates() (
     local mode=$1 result=$2 plan='' effects='' pending_packages='' guard_stage='' pending_guard=''
-    local configured=no ufw_state=inactive apt_plan_ok=yes
+    local configured=no ufw_state=inactive apt_plan_ok=yes NODE_VERSION=''
     if [[ -e $CONFIG_DIR/node.json ]]; then
         load_config || { fail 'Не удалось прочитать настройки ноды.'; return 1; }
         configured=yes
@@ -111,7 +111,7 @@ apply_combined_updates() (
     fi
 
     if [[ -f $CONFIG_DIR/node.json && -n $NODE_PORT ]] && _node_owned_config; then
-        if [[ $mode == auto ]] && ! node_verify; then
+        if [[ $mode == auto && -z ${NODE_VERSION:-} ]] && ! node_verify; then
             warn 'Нода недоступна. Автообновление ноды пропущено.'
         else
             update_node if-needed || result=1
