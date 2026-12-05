@@ -126,6 +126,13 @@ if os.environ.get("REMNA_TEST_TOOL_MISSING") == "1":
 m = re.search(r"__ssh-menu ([a-f0-9]{32})(?: ([a-f0-9]{32}))?", remote_cmd)
 assert m, remote_cmd
 current, previous = m.group(1), m.group(2)
+expect_preflight = os.environ.get("REMNA_TEST_BOOTSTRAP") == "1" and previous is None
+assert ("--ensure-latest" in remote_cmd) == expect_preflight, remote_cmd
+assert ("--supports-login-update" in remote_cmd) == expect_preflight, remote_cmd
+assert ("curl " in remote_cmd) == expect_preflight, remote_cmd
+if expect_preflight:
+    assert 'as_root bash -c "$inst" -- --ensure-latest </dev/null' in remote_cmd, remote_cmd
+    assert 'as_root "$tool" --self-test' in remote_cmd, remote_cmd
 if not trace_file.exists():
     assert previous is None
     trace_file.write_text(current + "\n", encoding="utf-8")
@@ -270,12 +277,14 @@ def test_ssh_launcher(shell_exe, ssh_stub, stub_py, fixture):
     }
 
     for posix_mode in ("0", "1"):
-        if trace.exists():
-            trace.unlink()
-        env = {**base_env, "REMNA_TEST_POSIX_SSH": posix_mode}
-        res = run_ps(shell_exe, ["-File", str(ROOT / "remna-ssh.ps1"), "--port", "2202", "root@test-vps"], env=env)
-        assert res.returncode == 0, (shell_exe, posix_mode, res.stdout.decode("utf-8", "replace"), res.stderr.decode("utf-8", "replace"))
-        assert "confirmed" in trace.read_text(encoding="utf-8").splitlines()
+        for bootstrap in (False, True):
+            if trace.exists():
+                trace.unlink()
+            env = {**base_env, "REMNA_TEST_POSIX_SSH": posix_mode, "REMNA_TEST_BOOTSTRAP": str(int(bootstrap))}
+            flags = ["--bootstrap"] if bootstrap else []
+            res = run_ps(shell_exe, ["-File", str(ROOT / "remna-ssh.ps1"), *flags, "--port", "2202", "root@test-vps"], env=env)
+            assert res.returncode == 0, (shell_exe, posix_mode, res.stdout.decode("utf-8", "replace"), res.stderr.decode("utf-8", "replace"))
+            assert "confirmed" in trace.read_text(encoding="utf-8").splitlines()
 
     if trace.exists():
         trace.unlink()

@@ -152,7 +152,8 @@ case "${1-}" in
     --help|-h|help) usage; exit ;;
     --version) version_get version; exit ;;
     --self-test) self_test; exit ;;
-    --supports-ssh-menu|--supports-panel-probe|--supports-panel-source-host) exit 0 ;;
+    --supports-ssh-menu|--supports-panel-probe|--supports-panel-source-host|--supports-login-update) exit 0 ;;
+    --ensure-latest) release_install_main "$@"; exit ;;
 esac
 
 if [[ $REMNA_INTRO_MODE == demo && $# == 0 ]]; then

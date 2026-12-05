@@ -457,16 +457,24 @@ while :; do
     args="__ssh-menu $ticket${previous:+ $previous}"
     if [[ -n $panel ]]; then args="__ssh-menu $ticket ${previous:--} $probe_host"; fi
     tool=/usr/local/bin/remna-node-setup
-    if [[ $bootstrap == yes ]]; then
-        command="if [ ! -x $tool ] && ! { [ -L $tool ] && sudo test -x $tool; }; then
-            printf '%s\n' 'На VPS не найден Remna Node Setup — устанавливаю автоматически...'
-            inst=\$(curl -qfsSL --proto '=https' https://github.com/AiGenik/remna-node-setup/raw/HEAD/install.sh) || exit 1
-            if [ \"\$(id -u)\" -eq 0 ]; then
-                bash -c \"\$inst\" -- </dev/null || exit 1
-            else
-                printf '%s\n' \"\$inst\" | sudo bash -s -- || exit 1
-            fi
-        fi"
+    if [[ $bootstrap == yes && -z $previous ]]; then
+        command="tool=$tool
+$(cat <<'REMOTE'
+as_root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi; }
+ensure_latest() {
+    if as_root test -x "$tool" && as_root "$tool" --supports-login-update >/dev/null 2>&1; then
+        as_root "$tool" --ensure-latest
+    else
+        inst=$(curl -qfsSL --proto '=https' --proto-redir '=https' --connect-timeout 5 --max-time 20 https://raw.githubusercontent.com/AiGenik/remna-node-setup/HEAD/install.sh) &&
+            [ -n "$inst" ] && as_root bash -c "$inst" -- --ensure-latest </dev/null
+    fi
+}
+if ! ensure_latest; then
+    as_root "$tool" --self-test >/dev/null 2>&1 || { printf '%s\n' 'Не удалось запустить исправный мастер на VPS.' >&2; exit 1; }
+    printf '%s\n' 'Не удалось проверить или обновить мастер. Открываю установленную версию.' >&2
+fi
+REMOTE
+)"
     else
         command="if [ ! -x $tool ] && ! { [ -L $tool ] && sudo test -x $tool; }; then
             printf '%s\n' 'На VPS не найден Remna Node Setup. Сначала установите мастер по шагу 1 в README.' >&2

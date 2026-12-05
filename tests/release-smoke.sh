@@ -21,6 +21,7 @@ fixture_payload() {
     cp -- "$PROJECT_DIR/install.sh" "$directory/"
     cat > "$directory/remna-node-setup" <<'PAYLOAD'
 #!/usr/bin/env bash
+if [[ ${1:-} == --version ]]; then jq -r .version "$(dirname "$(realpath -- "$0")")/versions.json"; exit; fi
 [[ "${1:-}" == --self-test ]] || exit 2
 if [[ "${0##*/}" == active-command ]]; then
     test ! -e "$(dirname "$(realpath -- "$0")")/lib/invalid-active"
@@ -142,6 +143,9 @@ remote_target=$(readlink -- "$RELEASE_ROOT/current")
 [[ -s $remote_target/.archive-digest ]]
 [[ "$(readlink -- "$RELEASE_ROOT/previous")" == "$local_target" ]]
 fixture_archive 0.1.0
+stage=$(release_create_stage)
+release_fetch example/remna-node-setup '' "$stage" if-newer
+[[ ! -e "$stage/$RELEASE_ARCHIVE" && ! -e "$stage/version" ]]
 if release_update >/dev/null 2>&1; then
     printf 'Обновление latest понизило версию.\n' >&2
     exit 1
@@ -149,6 +153,9 @@ fi
 [[ "$(readlink -- "$RELEASE_ROOT/current")" == "$remote_target" ]]
 
 fixture_archive 0.1.1
+stage=$(release_create_stage)
+release_fetch example/remna-node-setup '' "$stage" if-newer
+[[ ! -e "$stage/$RELEASE_ARCHIVE" && ! -e "$stage/version" ]]
 printf 'повреждение\n' >> "$fixture/$RELEASE_ARCHIVE"
 if release_update >/dev/null 2>&1; then
     printf 'Повреждённый архив принят.\n' >&2

@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 function Show-Usage([bool]$ToStderr = $false) {
     $writer = if ($ToStderr) { [Console]::Error } else { [Console]::Out }
     $writer.WriteLine('Использование: remna-ssh [--port PORT] [--panel SSH_АЛИАС] [--bootstrap] [[user@]host]')
-    $writer.WriteLine('Без аргументов в терминале запускает пошаговый мастер подключения и автоустановки на новый VPS.')
+    $writer.WriteLine('При входе из терминала устанавливает или обновляет мастер на VPS и открывает меню.')
     $writer.WriteLine('Короткая команда после установки клиента: rns')
     $writer.WriteLine('Можно указать имена из ~/.ssh/config.')
 }
@@ -923,8 +923,23 @@ function Invoke-RemnaSshMain {
             }
 
             $tool = '/usr/local/bin/remna-node-setup'
-            if ($bootstrap -eq 'yes') {
-                $command = "if [ ! -x $tool ] && ! { [ -L $tool ] && sudo test -x $tool; }; then printf '%s\n' 'На VPS не найден Remna Node Setup — устанавливаю автоматически...'; inst=`$(curl -qfsSL --proto '=https' https://github.com/AiGenik/remna-node-setup/raw/HEAD/install.sh) || exit 1; if [ `"`$(id -u)`" -eq 0 ]; then bash -c `"`$inst`" -- </dev/null || exit 1; else printf '%s\n' `"`$inst`" | sudo bash -s -- || exit 1; fi; fi"
+            if ($bootstrap -eq 'yes' -and -not $previous) {
+                $command = "tool=$tool`n" + @'
+as_root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi; }
+ensure_latest() {
+    if as_root test -x "$tool" && as_root "$tool" --supports-login-update >/dev/null 2>&1; then
+        as_root "$tool" --ensure-latest
+    else
+        inst=$(curl -qfsSL --proto '=https' --proto-redir '=https' --connect-timeout 5 --max-time 20 https://raw.githubusercontent.com/AiGenik/remna-node-setup/HEAD/install.sh) &&
+            [ -n "$inst" ] && as_root bash -c "$inst" -- --ensure-latest </dev/null
+    fi
+}
+if ! ensure_latest; then
+    as_root "$tool" --self-test >/dev/null 2>&1 || { printf '%s\n' 'Не удалось запустить исправный мастер на VPS.' >&2; exit 1; }
+    printf '%s\n' 'Не удалось проверить или обновить мастер. Открываю установленную версию.' >&2
+fi
+'@
+                $command = $command.Replace("`r`n", "`n")
             } else {
                 $command = "if [ ! -x $tool ] && ! { [ -L $tool ] && sudo test -x $tool; }; then printf '%s\n' 'На VPS не найден Remna Node Setup. Сначала установите мастер по шагу 1 в README.' >&2; exit 127; fi"
             }

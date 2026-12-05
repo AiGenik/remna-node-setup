@@ -199,7 +199,9 @@ release_check_latest_version() {
 }
 
 release_fetch() {
-    local repository=$1 requested_tag=$2 stage=$3 endpoint tag digest content
+    local repository=$1 requested_tag=$2 stage=$3 mode=${4:-install} endpoint tag digest content installed
+    local metadata_timeout=120
+    if [[ $mode == if-newer ]]; then metadata_timeout=15; fi
     release_check_inputs "$repository" "$requested_tag" || return 1
     endpoint="https://api.github.com/repos/$repository/releases"
     if [[ -n "$requested_tag" ]]; then
@@ -208,7 +210,7 @@ release_fetch() {
         endpoint+=/latest
     fi
 
-    release_curl -H 'Accept: application/vnd.github+json' -o "$stage/release.json" "$endpoint" || {
+    release_curl -H 'Accept: application/vnd.github+json' -o "$stage/release.json" --max-time "$metadata_timeout" "$endpoint" || {
         release_error 'Не удалось получить метаданные публичного релиза GitHub.'
         return 1
     }
@@ -217,6 +219,14 @@ release_fetch() {
     if [[ -z "$tag" || ( -n "$requested_tag" && "$requested_tag" != "$tag" ) ]]; then
         release_error 'Ответ GitHub не соответствует запрошенному тегу.'
         return 1
+    fi
+    if [[ "$mode" == if-newer && "$RELEASE_COMMAND" -ef "$RELEASE_ROOT/current/remna-node-setup" ]]; then
+        installed=$("$RELEASE_COMMAND" --version 2>/dev/null) || installed=''
+        if release_is_version "$installed" && dpkg --compare-versions "$installed" ge "${tag#v}" &&
+           "$RELEASE_COMMAND" --self-test >/dev/null 2>&1; then
+            # No staged payload. Keep both active and rollback links untouched.
+            return 0
+        fi
     fi
     if [[ -z "$requested_tag" ]]; then release_check_latest_version "${tag#v}" || return 1; fi
     digest=$(jq -er --arg name "$RELEASE_ARCHIVE" '
@@ -402,13 +412,18 @@ release_host_platform() (
 
 release_install_main() (
     local repository="" tag="" stage source config_dir=/etc/remna-node-setup
-    local pending_repo=""
+    local pending_repo="" mode=install
     case "${1:-}" in
         -h|--help) release_usage; return 0 ;;
         --client)
             [[ $# -eq 1 ]] || { release_usage >&2; return 2; }
             release_install_client "$HOME/.local/bin"
             return
+            ;;
+        --ensure-latest)
+            [[ $# -eq 1 ]] || { release_usage >&2; return 2; }
+            mode=if-newer
+            repository=$RELEASE_DEFAULT_REPOSITORY
             ;;
         --local) [[ $# -eq 1 && -f ${BASH_SOURCE[0]:-} ]] || { release_usage >&2; return 2; } ;;
         '') [[ $# -eq 0 ]] || { release_usage >&2; return 2; }; repository=$RELEASE_DEFAULT_REPOSITORY ;;
@@ -433,6 +448,10 @@ release_install_main() (
         release_error 'Сначала подтвердите или отмените ожидающие сетевые изменения.'
         return 1
     fi
+    if [[ $mode == if-newer && -f "$config_dir/release-repository" ]]; then
+        repository=$(<"$config_dir/release-repository")
+        release_check_inputs "$repository" '' || return 1
+    fi
     if ! command -v jq >/dev/null || ! command -v curl >/dev/null; then
         release_wait_for_apt || return 1
         apt-get -o APT::Update::Error-Mode=any \
@@ -449,19 +468,23 @@ release_install_main() (
     stage=$(release_create_stage) || return 1
     trap 'rm -rf -- "$stage"; if [[ -n "$pending_repo" ]]; then rm -f -- "$pending_repo"; fi' EXIT
     if [[ -n "$repository" ]]; then
-        release_fetch "$repository" "$tag" "$stage" || return 1
-        install -d -m 0700 -- "$config_dir" || return 1
-        pending_repo=$(mktemp "$config_dir/.repository.XXXXXXXX") || return 1
-        printf '%s\n' "$repository" > "$pending_repo" || return 1
+        release_fetch "$repository" "$tag" "$stage" "$mode" || return 1
+        if [[ $mode != if-newer || ! -f "$config_dir/release-repository" ]]; then
+            install -d -m 0700 -- "$config_dir" || return 1
+            pending_repo=$(mktemp "$config_dir/.repository.XXXXXXXX") || return 1
+            printf '%s\n' "$repository" > "$pending_repo" || return 1
+        fi
     else
         source=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || return 1
         release_prepare_local "$source" "$stage" || return 1
     fi
-    release_activate "$stage" "$(cat "$stage/version")" || return 1
+    if [[ $mode != if-newer || -f "$stage/version" ]]; then
+        release_activate "$stage" "$(cat "$stage/version")" || return 1
+    fi
     if [[ -n "$pending_repo" ]]; then
         mv -Tf -- "$pending_repo" "$config_dir/release-repository" || return 1
     fi
-    printf 'Меню открывается командой sudo remna-node-setup.\n'
+    if [[ $mode == install ]]; then printf 'Меню открывается командой sudo remna-node-setup.\n'; fi
 )
 
 if [[ "${BASH_SOURCE[0]:-$0}" == "$0" ]]; then
