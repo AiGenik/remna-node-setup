@@ -55,6 +55,15 @@ PROBE
     check_result 3 2 'inconclusive (page answered 429, without the session fields)'
     if psiphon_check_gemini 1081 configure >"$fixture/repeat" 2>&1; then exit 1; fi
     grep -Fq 'Пауза между проверками' "$fixture/repeat"
+    # 1.3.14 left this deadline even when the operator explicitly selected a new region.
+    before=$(cat "$STATE_DIR/gemini-check.lock")
+    TEST_GEMINI_STATUS=0 TEST_GEMINI_OUTPUT='ok — Gemini replies, and places this exit in Amsterdam'
+    UI_INTERACTIVE=yes psiphon_check_gemini >"$fixture/repeat" 2>&1
+    grep -Fq 'Gemini ответил на тестовое сообщение' "$fixture/repeat"
+    UI_INTERACTIVE=yes psiphon_check_gemini 1081 configure >/dev/null
+    [[ $(cat "$STATE_DIR/gemini-check.lock") == "$before" ]]
+    if psiphon_check_gemini >"$fixture/repeat" 2>&1; then exit 1; fi
+    grep -Fq 'Пауза между проверками' "$fixture/repeat"
     check_result 1 1 'REFUSED — Gemini declines this exit'
     check_result 2 2 'inconclusive (no reply)'
     check_result 2 124 ''
@@ -314,14 +323,29 @@ INSTALLER
     path_restore() { if [[ -f $1/before ]]; then cp "$1/before" "$2"; else rm -f "$2"; fi; }
     systemctl() { if [[ $1 == show ]]; then echo loaded; fi; }
     _node_docker() { return 1; }
-    restore_service() { :; }
-    if _psiphon_install DE 1081; then exit 1; fi
+    restore_service() {
+        printf 'systemctl fixture line %s\n' {1..8} >&2
+        if [[ ${restore_broken:-no} == yes ]]; then echo 'fixture restore failed' >&2; return 1; fi
+    }
+    rc=0
+    _psiphon_install DE 1081 >"$fixture/install-failure" 2>&1 || rc=$?
+    [[ $rc == 3 ]]
+    tail -n 4 "$fixture/install-failure" >"$fixture/visible"
+    grep -Fq 'Google запросил проверку необычного трафика' "$fixture/visible"
+    grep -Fq 'Изменения установки Psiphon отменены.' "$fixture/visible"
     [[ ! -e $_psiphon_environment && ! -e $STATE_DIR/psiphon.json ]]
-    # Simulate the end of the pause after Google's challenge.
-    printf '1 google\n' > "$STATE_DIR/gemini-check.lock"
+    # Retry from the wizard immediately, with the old Google deadline still present.
+    UI_INTERACTIVE=yes
     _psiphon_install NL 1081
     [[ $(jq -er .region "$STATE_DIR/psiphon.json") == NL ]]
-    if _psiphon_install DE 1081; then exit 1; fi
+    rc=0
+    restore_broken=yes _psiphon_install DE 1081 >"$fixture/restore-failure" 2>&1 || rc=$?
+    [[ $rc == 1 ]]
+    tail -n 4 "$fixture/restore-failure" >"$fixture/visible"
+    grep -Fq 'Google запросил проверку необычного трафика' "$fixture/visible"
+    grep -Fq 'Не удалось полностью отменить изменения Psiphon.' "$fixture/visible"
+    rollback_log=$(sed -n 's/^Журнал: //p' "$fixture/visible")
+    grep -Fq 'fixture restore failed' "$rollback_log"
     [[ $(_psiphon_env_region) == NL && $(jq -er .region "$STATE_DIR/psiphon.json") == NL ]]
 )
 

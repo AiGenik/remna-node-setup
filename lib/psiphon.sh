@@ -238,7 +238,7 @@ psiphon_active_port() {
 
 psiphon_check_gemini() (
     local port=${1:-} mode=${2:-check} region checked_region output status=0
-    local gate=$STATE_DIR/gemini-check.lock fd now deadline reason
+    local gate=$STATE_DIR/gemini-check.lock fd now deadline reason keep_deadline=no
     if [[ -z $port ]]; then
         port=$(psiphon_active_port) || { warn 'Сначала настройте Psiphon в [2] → [8].'; return 4; }
     fi
@@ -259,8 +259,12 @@ psiphon_check_gemini() (
     if read -r deadline reason < "$gate" && [[ $deadline =~ ^[1-9][0-9]{0,9}$ ]] &&
        (( deadline > now && deadline - now <= 300 )) &&
        [[ $reason == google || $mode == check ]]; then
-        warn "Пауза между проверками Gemini. Повторите через $((deadline - now)) с. Новый запрос не отправлен."
-        return 4
+        if [[ ${UI_INTERACTIVE:-no} != yes ]]; then
+            warn "Пауза между проверками Gemini. Повторите через $((deadline - now)) с. Новый запрос не отправлен."
+            return 4
+        fi
+        # A manual probe must not shorten a previous 429 or CAPTCHA backoff for unattended callers.
+        if [[ $reason == google ]]; then keep_deadline=yes; fi
     fi
     if [[ $mode == check ]] && systemctl is-active --quiet "$_psiphon_watchdog"; then
         warn 'Сейчас выполняется фоновая проверка Psiphon. Повторите позже. Новый запрос не отправлен.'
@@ -271,7 +275,7 @@ psiphon_check_gemini() (
         return 2
     fi
     region=$(_psiphon_env_region) || { warn 'Не удалось прочитать регион Psiphon.'; return 4; }
-    printf '%s check\n' "$((now + 60))" > "$gate" || return 4
+    if [[ $keep_deadline == no ]]; then printf '%s check\n' "$((now + 60))" > "$gate" || return 4; fi
     info "Проверяю ответ Gemini через SOCKS5 127.0.0.1:$port (регион ${region:-auto}, ожидание до 3 минут)…"
     output=$(NO_PROXY='' no_proxy='' timeout -k 5s 180s "$_psiphon_gemini_check" 2>&1) || status=$?
     case "$status:$output" in
@@ -285,12 +289,12 @@ psiphon_check_gemini() (
             ;;
         3:*|2:*'/sorry'*|2:*CAPTCHA*)
             printf '%s google\n' "$(($(date +%s) + 300))" > "$gate" || return 4
-            warn 'Google запросил проверку необычного трафика. Ответ Gemini не подтверждён. Пауза мастера — 5 минут.'
+            warn 'Google запросил проверку необычного трафика. Ответ Gemini не подтверждён.'
             return 3
             ;;
         2:'inconclusive (page answered 429,'*)
             printf '%s google\n' "$(($(date +%s) + 300))" > "$gate" || return 4
-            warn 'Google ограничил частоту запросов (HTTP 429). Пауза мастера — 5 минут.'
+            warn 'Google ограничил частоту запросов (HTTP 429). Ответ Gemini не подтверждён.'
             return 3
             ;;
         1:REFUSED*)
@@ -444,12 +448,17 @@ _psiphon_rollback_install() {
 }
 
 _psiphon_finish_install() {
-    local status=$1 stage=$2 touched=$3
+    local status=$1 stage=$2 touched=$3 rollback_fd
     shift 3
     if (( status != 0 )) && [[ $touched == yes ]]; then
-        if ! _psiphon_rollback_install "$stage" "$@"; then
-            warn "Автоматический откат Psiphon завершился с ошибкой. Копия файлов сохранена в $stage."
-            return
+        # Keep the original failure in the four lines shown by the install UI.
+        # If the log cannot be created, still perform the rollback.
+        exec {rollback_fd}>"$stage/rollback.log" || exec {rollback_fd}>&2
+        if ! _psiphon_rollback_install "$stage" "$@" >&"$rollback_fd" 2>&1; then
+            warn 'Не удалось полностью отменить изменения Psiphon.'
+            printf 'Резервная копия: %s\n' "$stage" >&2
+            if [[ -s $stage/rollback.log ]]; then printf 'Журнал: %s/rollback.log\n' "$stage" >&2; fi
+            return 1
         fi
         warn 'Изменения установки Psiphon отменены.'
     fi
@@ -483,7 +492,7 @@ _psiphon_install() (
         return 1
     fi
     stage=$(mktemp -d "$STATE_DIR/.psiphon.XXXXXX") || return 1
-    trap '_psiphon_finish_install "$?" "$stage" "$touched" "$old_active" "$old_enabled" "$old_timer_active" "$old_timer_enabled"' EXIT
+    trap '_psiphon_finish_install "$?" "$stage" "$touched" "$old_active" "$old_enabled" "$old_timer_active" "$old_timer_enabled" || exit 1' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP

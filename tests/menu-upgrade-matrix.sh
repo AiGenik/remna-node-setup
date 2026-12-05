@@ -52,6 +52,16 @@ UI_CLEAR=no
         check_rejected "$rc" $'y\nNL'
         [[ ! -s $fixture/prompt ]]
     done
+    (
+        psiphon_check_gemini() { warn 'Google запросил проверку необычного трафика.'; return 3; }
+        show_menu <<< $'3\n6\n\nq' > "$fixture/screen" 2> "$fixture/prompt"
+        grep -Fq 'Google запросил проверку необычного трафика.' "$fixture/prompt"
+        if grep -Fq 'Команда завершилась с ошибкой.' "$fixture/prompt"; then exit 1; fi
+        psiphon_configure() { warn 'Изменения установки Psiphon отменены.'; return 3; }
+        show_menu <<< $'2\n8\n\nq' > "$fixture/screen" 2> "$fixture/prompt"
+        grep -Fq 'Изменения установки Psiphon отменены.' "$fixture/prompt"
+        if grep -Fq 'Команда завершилась с ошибкой.' "$fixture/prompt"; then exit 1; fi
+    )
     rc=2 managed=no
     check_rejected 2 $'y\nNL'
     [[ ! -s $fixture/prompt ]]
