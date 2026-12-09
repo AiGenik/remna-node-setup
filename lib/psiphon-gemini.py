@@ -41,9 +41,9 @@ CHECK_GET = r'''google_sorry_redirect() {
   ' "$2" 2>/dev/null
 }
 
-if [ "$code" = 429 ]; then
-  echo "inconclusive (page answered 429, without the session fields)$note"; exit 2
-fi
+case "$code" in
+  403|429) echo "inconclusive (page answered $code, without the session fields)$note"; exit 2 ;;
+esac
 if google_sorry_redirect "$code" "$d/head"; then
   if [ "$imp" = 1 ]; then
     echo "CAPTCHA — browser-profile GET redirected to Google /sorry"; exit 3
@@ -52,9 +52,9 @@ if google_sorry_redirect "$code" "$d/head"; then
 fi
 '''
 CHECK_POST = r'''post_code="$(sed -n 's/^message-http=\([0-9][0-9][0-9]\)$/\1/p' "$d/w" | tail -1)"
-if [ "$post_code" = 429 ]; then
-  echo "inconclusive (StreamGenerate answered 429)"; exit 2
-fi
+case "$post_code" in
+  403|429) echo "inconclusive (StreamGenerate answered $post_code)"; exit 2 ;;
+esac
 if google_sorry_redirect "$post_code" "$d/post-head"; then
   echo "inconclusive (StreamGenerate sent to /sorry)"; exit 2
 fi
