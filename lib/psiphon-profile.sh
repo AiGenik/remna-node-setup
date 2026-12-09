@@ -2,17 +2,17 @@
 
 psiphon_profile() {
     local arg ru=no google_sorry=no
-    local -a scope=()
+    local -a profile_scope=()
     for arg in "$@"; do
         case "$arg" in
             --ru) ru=yes ;;
             --google-sorry) google_sorry=yes ;;
-            *) scope+=("$arg") ;;
+            *) profile_scope+=("$arg") ;;
         esac
     done
-    [[ ${#scope[@]} -le 1 && ${scope[0]-} != -* ]] ||
+    [[ ${#profile_scope[@]} -le 1 && ${profile_scope[0]-} != -* ]] ||
         { fail 'Использование: psiphon profile [all|IP] [--ru] [--google-sorry]'; return 2; }
-    _psiphon_profile_build "${scope[0]-}" "$ru" '' "$google_sorry"
+    _psiphon_profile_build "${profile_scope[0]-}" "$ru" '' "$google_sorry"
 }
 
 _psiphon_profile_build() {
