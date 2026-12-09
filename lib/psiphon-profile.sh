@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
 
 psiphon_profile() {
-    local requested=${1-} ru=no
-    if [[ $requested != --ru && $# -gt 0 ]]; then shift; else requested=; fi
-    if [[ ${1-} == --ru ]]; then ru=yes; shift; fi
-    [[ $# == 0 ]] || { fail 'Использование: psiphon profile [all|IP] [--ru]'; return 2; }
-    _psiphon_profile_build "$requested" "$ru"
+    local arg ru=no google_sorry=no
+    local -a profile_scope=()
+    for arg in "$@"; do
+        case "$arg" in
+            --ru) ru=yes ;;
+            --google-sorry) google_sorry=yes ;;
+            *) profile_scope+=("$arg") ;;
+        esac
+    done
+    [[ ${#profile_scope[@]} -le 1 && ${profile_scope[0]-} != -* ]] ||
+        { fail 'Использование: psiphon profile [all|IP] [--ru] [--google-sorry]'; return 2; }
+    _psiphon_profile_build "${profile_scope[0]-}" "$ru" '' "$google_sorry"
 }
 
 _psiphon_profile_build() {
-    local requested=$1 ru=$2 default address='' prefix outbound local_ip_json='null'
+    local requested=$1 ru=$2 google_sorry=${4:-no} default address='' prefix outbound local_ip_json='null'
     outbound=$(psiphon_outbound "${3-}") || return
     if [[ -z $requested ]]; then
         if [[ $UI_INTERACTIVE == yes ]]; then
@@ -32,7 +39,7 @@ _psiphon_profile_build() {
         if [[ $address == *:* ]]; then prefix=128; fi
         local_ip_json=$(jq -Rn --arg ip "$address/$prefix" '[$ip]')
     fi
-    jq -n --argjson local_ip "$local_ip_json" --argjson socks "$outbound" --arg ru "$ru" '
+    jq -n --argjson local_ip "$local_ip_json" --argjson socks "$outbound" --arg ru "$ru" --arg google_sorry "$google_sorry" '
         def scope: if $local_ip != null then . + {localIP: $local_ip} else . end;
         [
             "geosite:youtube",
@@ -81,6 +88,15 @@ _psiphon_profile_build() {
                 {tag: "psiphon-quic-block", protocol: "blackhole"}
             ],
             routing: {rules: ([$yt_rule, $quic_rule, $tcp_rule] +
+                (if $google_sorry == "yes" then
+                    ["full:www.google.com", "full:google.com"] as $hosts
+                    | [
+                        ({type: "field", ruleTag: "google-sorry-block-quic", domain: $hosts,
+                          network: "udp", port: "443", outboundTag: "psiphon-quic-block"} | scope),
+                        ({type: "field", ruleTag: "google-sorry-psiphon-tcp", domain: $hosts,
+                          network: "tcp", outboundTag: $socks.tag} | scope)
+                    ]
+                 else [] end) +
                 (if $ru == "yes" then
                     [{suffix: "domain", match: {domain: ["geosite:category-ru"]}},
                      {suffix: "ip", match: {ip: ["geoip:ru"]}}]
@@ -134,7 +150,8 @@ psiphon_profile_merge() {
             | if $direct == null then .
               else
                 # Move rules only earlier. Each later rule sets the insertion point for its predecessor.
-                reduce ($rules | reverse[] | select(.ruleTag == "youtube-direct" or (.ruleTag | startswith("gemini-")))) as $new
+                reduce ($rules | reverse[] | select(.ruleTag == "youtube-direct" or
+                    (.ruleTag | startswith("gemini-") or startswith("google-sorry-")))) as $new
                     ({rules: ., before: $direct};
                      (.rules | map(matching($new)) | index(true)) as $at
                      | if $at <= .before then .before = $at
@@ -148,8 +165,15 @@ psiphon_profile_merge() {
             ((.routing.rules // []) | type) != "array"
         then error("Передайте JSON профиля Remnawave с массивом outbounds.") else . end
         | direct_tag as $dtag
+        | (.outbounds | map(select(.protocol == "blackhole") | .tag)) as $blackholes
+        | ([.routing.rules[]? | select(.ruleTag == "google-sorry-block-quic") | .outboundTag
+            | select(. as $tag | $blackholes | index($tag))] | first) as $sorry_quic
         | ($fragment.outbounds | map(if .tag == "DIRECT" then .tag = $dtag else . end)) as $outbounds
-        | ($fragment.routing.rules | map(if .ruleTag == "youtube-direct" then .outboundTag = $dtag else . end)) as $rules
+        | ($fragment.routing.rules | map(
+            if .ruleTag == "youtube-direct" then .outboundTag = $dtag
+            elif .ruleTag == "google-sorry-block-quic" and $sorry_quic != null then .outboundTag = $sorry_quic
+            else . end
+          )) as $rules
         | reduce $outbounds[] as $new (.;
             ([.outbounds[] | select(.tag == $new.tag)]) as $found
             | if ($found | length) == 0 then .outbounds += [$new]

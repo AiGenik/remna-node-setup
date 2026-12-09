@@ -10,6 +10,10 @@ _psiphon_timer=vps-psiphon-watchdog.timer
 _psiphon_watchdog=vps-psiphon-watchdog.service
 _psiphon_environment=/etc/default/vps-psiphon
 _psiphon_gemini_check=/usr/local/sbin/vps-psiphon-gemini-check
+_psiphon_upstream_watchdog=/usr/local/sbin/vps-psiphon-watchdog
+_psiphon_watchdog_dir=/usr/local/libexec/vps-psiphon
+_psiphon_watchdog_dropin=/etc/systemd/system/vps-psiphon-watchdog.service.d/55-gemini-failover.conf
+_psiphon_watchdog_lock=/run/lock/vps-psiphon-watchdog.lock
 _psiphon_install_paths=(
     /etc/default/vps-psiphon
     /etc/systemd/system/vps-psiphon.service
@@ -18,10 +22,13 @@ _psiphon_install_paths=(
     /usr/local/sbin/vps-psiphon
     /usr/local/sbin/vps-psiphon-run
     /usr/local/sbin/vps-psiphon-prestart
-    /usr/local/sbin/vps-psiphon-watchdog
-    /usr/local/sbin/vps-psiphon-gemini-check
+    "$_psiphon_upstream_watchdog"
+    "$_psiphon_gemini_check"
     /usr/local/sbin/vps-psiphon-advance-region
     /opt/vps-psiphon
+    "$_psiphon_watchdog_dir/watchdog"
+    "$_psiphon_watchdog_dir/gemini-check"
+    "$_psiphon_watchdog_dropin"
 )
 
 _psiphon_marker() {
@@ -264,6 +271,7 @@ _psiphon_gemini_message() {
         captcha) echo 'Google запросил проверку необычного трафика (CAPTCHA).' ;;
         page_challenge) echo 'Запрос страницы обычным curl перенаправлен на /sorry.' ;;
         request_challenge) echo 'Запрос сообщения Gemini перенаправлен на /sorry.' ;;
+        forbidden) echo 'Gemini вернул HTTP 403 для этого выхода.' ;;
         rate_limited) echo 'Google ограничил частоту запросов (HTTP 429).' ;;
         refused) echo 'Gemini отклонил сообщение для этого выхода.' ;;
         no_reply) echo 'Туннель не получил ответ Gemini.' ;;
@@ -368,6 +376,8 @@ psiphon_check_gemini() (
         2:'inconclusive (StreamGenerate sent to /sorry)'*) verdict=request_challenge; result=3 ;;
         2:'inconclusive (page answered 429,'*|2:'inconclusive (StreamGenerate answered 429)'*)
             verdict=rate_limited; result=3 ;;
+        2:'inconclusive (page answered 403,'*|2:'inconclusive (StreamGenerate answered 403)'*)
+            verdict=forbidden; result=1 ;;
         1:REFUSED*) verdict=refused; result=1 ;;
         124:*|137:*|2:'inconclusive (no reply)'*|2:'inconclusive (page answered 000,'*|2:'inconclusive (page answered nothing,'*)
             verdict=no_reply; result=2 ;;
@@ -437,6 +447,66 @@ _psiphon_installer_image() {
     printf '%s\n' "$image"
 }
 
+_psiphon_build_watchdog() {
+    local stage=$1
+    shift
+    python3 "$PROJECT_DIR/lib/psiphon-watchdog.py" "$@" "$stage" &&
+        bash -n "$stage/watchdog" && bash -n "$stage/gemini-check"
+}
+
+_psiphon_publish_watchdog_file() {
+    local source=$1 destination=$2 mode=$3 temporary
+    temporary=$(mktemp "${destination%/*}/.psiphon-watchdog.XXXXXX") || return 1
+    if install -m "$mode" -- "$source" "$temporary" && mv -Tf -- "$temporary" "$destination"; then
+        return 0
+    fi
+    rm -f -- "$temporary"
+    return 1
+}
+
+_psiphon_install_watchdog() (
+    local stage path launch lock_fd=${1:-}
+    local -a paths=("$_psiphon_watchdog_dir/watchdog" "$_psiphon_watchdog_dir/gemini-check" "$_psiphon_watchdog_dropin")
+    stage=$(mktemp -d "$STATE_DIR/.psiphon-watchdog.XXXXXX") || return 1
+    trap 'rm -rf -- "$stage"' EXIT
+    if [[ -z $lock_fd ]]; then
+        exec {lock_fd}> "$_psiphon_watchdog_lock" || return 1
+        flock -w 180 "$lock_fd" || return 1
+    elif [[ ! $_psiphon_watchdog_lock -ef /proc/self/fd/$lock_fd ]]; then
+        return 1
+    fi
+    _psiphon_build_watchdog "$stage" "$_psiphon_upstream_watchdog" "$_psiphon_gemini_check" ||
+        { fail 'Установленные проверки Psiphon несовместимы с автосменой выхода Gemini.'; return 1; }
+    printf '[Service]\nExecStart=\nExecStart=%s/watchdog\n' "$_psiphon_watchdog_dir" > "$stage/dropin" || return 1
+    for path in "$_psiphon_watchdog_dir" "${_psiphon_watchdog_dropin%/*}" "${paths[@]}"; do
+        [[ ! -L $path ]] || { fail "Обнаружена сторонняя ссылка $path."; return 1; }
+    done
+    if [[ -e $_psiphon_watchdog_dropin ]] && ! cmp -s "$stage/dropin" "$_psiphon_watchdog_dropin"; then
+        fail "Обнаружены внешние настройки systemd в $_psiphon_watchdog_dropin."
+        return 1
+    fi
+    launch=$(systemctl show -p ExecStart --value "$_psiphon_watchdog") || return 1
+    if [[ $launch == *"path=$_psiphon_watchdog_dir/watchdog ;"* ]] &&
+        cmp -s "$stage/watchdog" "${paths[0]}" && cmp -s "$stage/gemini-check" "${paths[1]}" &&
+        cmp -s "$stage/dropin" "${paths[2]}" && [[ -x ${paths[0]} && -x ${paths[1]} ]]; then
+        return 0
+    fi
+    path_snapshot "$stage" "${paths[@]}" || return 1
+    if mkdir -p -- "$_psiphon_watchdog_dir" "${_psiphon_watchdog_dropin%/*}" &&
+        _psiphon_publish_watchdog_file "$stage/watchdog" "${paths[0]}" 0755 &&
+        _psiphon_publish_watchdog_file "$stage/gemini-check" "${paths[1]}" 0755 &&
+        _psiphon_publish_watchdog_file "$stage/dropin" "${paths[2]}" 0644 && systemctl daemon-reload &&
+        launch=$(systemctl show -p ExecStart --value "$_psiphon_watchdog") &&
+        [[ $launch == *"path=$_psiphon_watchdog_dir/watchdog ;"* ]]; then
+        return 0
+    fi
+    if ! path_restore "$stage" "${paths[@]}" || ! systemctl daemon-reload; then
+        trap - EXIT
+        warn "Резервная копия watchdog Psiphon сохранена в $stage."
+    fi
+    fail 'Не удалось подключить автосмену выхода Gemini.'
+)
+
 _psiphon_prepare_source() {
     local stage=$1 tag commit upstream_image adapted_version adapted_commit adapted_image
     if tag=$(_psiphon_latest_release) && commit=$(_psiphon_tag_commit "$tag") &&
@@ -446,7 +516,8 @@ _psiphon_prepare_source() {
             "https://raw.githubusercontent.com/Chara-Freedom/vps-psiphon/$commit/psiphon_install.sh" &&
            bash -n "$stage/upstream.sh" 2>/dev/null &&
            _psiphon_adapt_installer "$stage/upstream.sh" "$stage/install.sh" 2>/dev/null &&
-           bash -n "$stage/install.sh" 2>/dev/null; then
+           bash -n "$stage/install.sh" 2>/dev/null &&
+           _psiphon_build_watchdog "$stage" --installer "$stage/upstream.sh" 2>/dev/null; then
             upstream_image=$(_psiphon_installer_image "$stage/upstream.sh" 2>/dev/null || :)
             adapted_version=${tag#v}
             adapted_commit=$commit
@@ -556,7 +627,7 @@ _psiphon_finish_install() {
 _psiphon_install() (
     local region=$1 port=$2 mode=${3:-configure} managed=no stage path listeners touched=no
     local old_active=no old_enabled=no old_timer_active=no old_timer_enabled=no
-    local resolved target_version target_commit target_image installed old_version old_commit old_image
+    local resolved target_version target_commit target_image installed old_version old_commit old_image guard_fd
     _psiphon_docker_ready || return 1
     for path in "/etc/systemd/system/$_psiphon_service.d" "/etc/systemd/system/$_psiphon_timer.d"; do
         if [[ -e $path || -L $path ]]; then
@@ -601,6 +672,7 @@ _psiphon_install() (
         if [[ $mode == update && $target_version == "$old_version" &&
             $target_commit == "$old_commit" && $target_image == "$old_image" ]] &&
             _psiphon_verify "$region" "$port" "$old_image"; then
+            _psiphon_install_watchdog || return 1
             info "Psiphon $old_version уже работает на выбранном совместимом выпуске."
             return 0
         fi
@@ -609,22 +681,26 @@ _psiphon_install() (
         _psiphon_download_installer "$stage/upstream.sh" || return 1
         _psiphon_adapt_installer "$stage/upstream.sh" "$stage/install.sh" || return 1
         bash -n "$stage/install.sh" || return 1
+        _psiphon_build_watchdog "$stage" --installer "$stage/upstream.sh" || return 1
     fi
     old_active=$(active "$_psiphon_service") || return 1
     old_enabled=$(enabled "$_psiphon_service") || return 1
     old_timer_active=$(active "$_psiphon_timer") || return 1
     old_timer_enabled=$(enabled "$_psiphon_timer") || return 1
+    exec {guard_fd}> "$_psiphon_watchdog_lock" || return 1
+    flock -w 180 "$guard_fd" || return 1
     path_snapshot "$stage" "${_psiphon_install_paths[@]}" || return 1
     touched=yes
-    info "Настраивается Psiphon $target_version (автосмена региона + проверка браузером, 0 ГБ фонового трафика). Ожидание туннеля до 2 минут."
+    if [[ $old_timer_active == yes ]]; then systemctl stop "$_psiphon_timer" || return 1; fi
+    info "Настраивается Psiphon $target_version с автосменой IP и региона. Ожидание туннеля до 2 минут."
     if ! env -u DOCKER_HOST -u DOCKER_CONTEXT -u BASH_ENV -u ENV -u NAME -u HTTP_PORT -u DEVICE_REGION \
         bash "$stage/install.sh" --region "$region" --socks-port "$port" --bind-loopback \
-        --bulk-test-mb 0 --impersonate --no-http --tunnel-pool 1 --image "$target_image" \
+        --bulk-test-mb 0 --impersonate --no-http --no-watchdog --tunnel-pool 1 --image "$target_image" \
         > "$stage/install.log" 2>&1; then
         warn 'Установка с браузерной проверкой не завершилась. Повторяю без неё.'
         if ! env -u DOCKER_HOST -u DOCKER_CONTEXT -u BASH_ENV -u ENV -u NAME -u HTTP_PORT -u DEVICE_REGION \
             bash "$stage/install.sh" --region "$region" --socks-port "$port" --bind-loopback \
-            --bulk-test-mb 0 --no-impersonate --no-http --tunnel-pool 1 --image "$target_image" \
+            --bulk-test-mb 0 --no-impersonate --no-http --no-watchdog --tunnel-pool 1 --image "$target_image" \
             > "$stage/install.log" 2>&1; then
             tail -n 10 -- "$stage/install.log" >&2
             return 1
@@ -642,6 +718,7 @@ _psiphon_install() (
     fi
     _psiphon_verify "$region" "$port" "$target_image" ||
         { fail 'Не удалось подтвердить безопасную конфигурацию SOCKS5 Psiphon.'; return 1; }
+    _psiphon_install_watchdog "$guard_fd" || return 1
     if [[ $mode == configure ]]; then
         psiphon_check_gemini "$port" configure "${4:-}" || return $?
     fi
@@ -650,6 +727,7 @@ _psiphon_install() (
         schema: 1, upstream: "Chara-Freedom/vps-psiphon", version: $version, commit: $commit,
         image: $image, region: $region, port: $port
     }' > "$stage/marker.json" || return 1
+    systemctl enable --now "$_psiphon_timer" || return 1
     chmod 0600 "$stage/marker.json" && mv -f -- "$stage/marker.json" "$(_psiphon_marker)" || return 1
     if [[ $mode == update ]]; then info "Установлен совместимый выпуск Psiphon $target_version."; fi
 )

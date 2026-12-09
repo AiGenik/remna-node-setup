@@ -83,7 +83,9 @@ TEST_GET_STATUS=302 TEST_GET_HEADERS=$'HTTP/2 103\nlocation: /sorry/index\nHTTP/
     check 2 'inconclusive (page answered 302'
 TEST_GET_STATUS=429 TEST_GET_HEADERS=$'HTTP/2 429\nlocation: /sorry/index' \
     check 2 'inconclusive (page answered 429'
+TEST_GET_STATUS=403 check 2 'inconclusive (page answered 403'
 TEST_POST_STATUS=429 TEST_POST_BODY=REFUSED check 2 'inconclusive (StreamGenerate answered 429)'
+TEST_POST_STATUS=403 TEST_POST_BODY=REFUSED check 2 'inconclusive (StreamGenerate answered 403)'
 TEST_POST_STATUS=303 TEST_POST_HEADERS=$'HTTP/2 303\nLocation: https://www.google.com/sorry/' \
     check 2 'inconclusive (StreamGenerate sent to /sorry)'
 TEST_POST_BODY='https://notgoogle.com/sorry/index' check 2 'inconclusive (no reply)'
@@ -94,4 +96,4 @@ printf 'before\n' > "$fixture/result"
 rc=0
 python3 "$PROJECT_DIR/lib/psiphon-gemini.py" "$fixture/adapted" "$fixture/result" || rc=$?
 [[ $rc == 2 && $(<"$fixture/result") == before ]]
-printf '%s\n' 'Проверены CAPTCHA страницы и POST, HTTP 429, доверенный Location и совместимость проб.'
+printf '%s\n' 'Проверены CAPTCHA страницы и POST, HTTP 403/429, доверенный Location и совместимость проб.'

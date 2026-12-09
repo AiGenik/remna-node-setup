@@ -73,7 +73,8 @@ security_ensure_ntp() {
         return 0
     fi
     systemctl cat systemd-timesyncd.service >/dev/null 2>&1 || return 0
-    mkdir -p -- "$conf_dir" || return 1
+    # systemd-timesyncd reads the drop-ins as its dedicated service user.
+    install -d -m 0755 -- "$conf_dir" || return 1
     conf="$conf_dir/90-remna-ntp.conf"
     temporary=$(mktemp "$conf_dir/.remna-ntp.XXXXXX") || return 1
     if ! printf '%s\n' '[Time]' 'NTP=time.cloudflare.com time.google.com' 'FallbackNTP=pool.ntp.org' > "$temporary" ||

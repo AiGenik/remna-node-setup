@@ -21,6 +21,8 @@ python3 tests/menu-session.py
 bash tests/menu-upgrade-matrix.sh
 bash tests/psiphon-reconnect.sh
 bash tests/psiphon-captcha.sh
+bash tests/psiphon-watchdog.sh
+python3 tests/psiphon-watchdog.py
 python3 tests/splash.py
 ./tests/release-smoke.sh
 

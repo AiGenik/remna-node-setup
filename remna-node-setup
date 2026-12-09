@@ -113,8 +113,8 @@ Remna Node Setup
   remna-node-setup psiphon               Настроить локальный выход Psiphon
   remna-node-setup psiphon status        Проверить Psiphon
   remna-node-setup psiphon check         Отправить тестовое сообщение Gemini через Psiphon
-  remna-node-setup psiphon profile [all|IP] [--ru]  Шаблон Gemini с опциональными правилами для RU
-  remna-node-setup psiphon profile-merge [all|IP] [--ru]  Обновить профиль Remnawave из stdin
+  remna-node-setup psiphon profile [all|IP] [--ru] [--google-sorry]  Шаблон Gemini для Remnawave
+  remna-node-setup psiphon profile-merge [all|IP] [--ru] [--google-sorry]  Обновить профиль Remnawave из stdin
   remna-node-setup update psiphon        Обновить управляемый Psiphon
   remna-node-setup rollback tool        Вернуть предыдущую версию скрипта
   remna-node-setup rollback            Отменить ожидающее подтверждения изменение
@@ -138,6 +138,7 @@ self_test() {
         declare -F "$name" >/dev/null || { fail "Не загружен модуль $name."; return 1; }
     done
     [[ -r $PROJECT_DIR/lib/psiphon-gemini.py ]] || { fail 'Адаптер проверки Gemini отсутствует.'; return 1; }
+    [[ -r $PROJECT_DIR/lib/psiphon-watchdog.py ]] || { fail 'Адаптер watchdog Psiphon отсутствует.'; return 1; }
     [[ -r $PROJECT_DIR/lib/secret-input.py ]] || { fail 'Модуль ввода ключа отсутствует.'; return 1; }
     [[ -r $PROJECT_DIR/lib/selfsteal-dns.py ]] || { fail 'Модуль проверки DNS отсутствует.'; return 1; }
     [[ -r $PROJECT_DIR/lib/ufw-panel.py ]] || { fail 'Модуль проверки доступа панели через UFW отсутствует.'; return 1; }

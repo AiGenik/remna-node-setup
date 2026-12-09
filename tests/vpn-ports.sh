@@ -247,7 +247,11 @@ systemctl() {
         *) return 1 ;;
     esac
 }
+(umask 077; security_ensure_ntp >/dev/null)
+[[ $(stat -c '%a' "$TIMESYNCD_CONF_DIR") == 755 ]]
+chmod 0700 "$TIMESYNCD_CONF_DIR"
 security_ensure_ntp >/dev/null
+[[ $(stat -c '%a' "$TIMESYNCD_CONF_DIR") == 755 ]]
 grep -Fqx 'NTP=time.cloudflare.com time.google.com' "$TIMESYNCD_CONF_DIR/90-remna-ntp.conf"
 
 printf '%s\n' 'Обнаружение VPN-портов, изоляция служебных портов и правила UFW проверены.'
