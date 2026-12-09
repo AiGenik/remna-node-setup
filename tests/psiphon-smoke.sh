@@ -308,14 +308,16 @@ exec docker run \
   "$IMAGE"
 /usr/local/sbin/$P status
 V14_MOCK
+python3 "$PROJECT_DIR/tests/psiphon-watchdog.py" --installer-fixture >> "$mock_script"
 stage_v14=$(mktemp -d "$fixture/s1.XXXXXX")
 resolved=$(_psiphon_prepare_source "$stage_v14")
 [[ $resolved == $'1.4\taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\tswarupsengupta2007/psiphon@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' ]]
+[[ -s $stage_v14/watchdog && -s $stage_v14/gemini-check ]]
 
 mock_tag=v1.5
 mock_commit=cccccccccccccccccccccccccccccccccccccccc
 mock_script="$fixture/v15-broken.sh"
-printf '# broken upstream missing markers\n' > "$mock_script"
+sed 's/^# Gemini is asked at every check:/# Unknown watchdog layout:/' "$fixture/v14.sh" > "$mock_script"
 stage_v15=$(mktemp -d "$fixture/s2.XXXXXX")
 cp -- "$fixture/v14.sh" "$fixture/upstream.sh"
 test_hash=$(sha256sum < "$fixture/upstream.sh")
@@ -327,8 +329,10 @@ resolved=$(_psiphon_prepare_source "$stage_v15" 2>/dev/null)
     # shellcheck source=lib/psiphon.sh
     source "$PROJECT_DIR/lib/psiphon.sh"
     _psiphon_environment="$fixture/test-environment"
+    _psiphon_watchdog_lock="$STATE_DIR/watchdog.lock"
     _psiphon_install_paths=("$_psiphon_environment")
     _psiphon_docker_ready() { return 0; }
+    _psiphon_install_watchdog() { return 0; }
     _psiphon_verify() { return 0; }
     ss() { return 0; }
     dpkg() { command dpkg "$@"; }
@@ -378,6 +382,7 @@ resolved=$(_psiphon_prepare_source "$stage_v15" 2>/dev/null)
     STATE_DIR=$fixture/first-install
     mkdir "$STATE_DIR"
     _psiphon_environment=$STATE_DIR/environment
+    _psiphon_watchdog_lock=$STATE_DIR/watchdog.lock
     _psiphon_install_paths=("$_psiphon_environment")
     _psiphon_gemini_check=$STATE_DIR/probe
     export TEST_PSIPHON_ENV=$_psiphon_environment
@@ -397,6 +402,7 @@ INSTALLER
         printf '1.4\t%s\t%s\n' "$mock_commit" "$PSIPHON_IMAGE"
     }
     _psiphon_docker_ready() { :; }
+    _psiphon_install_watchdog() { :; }
     _psiphon_verify() { [[ $(_psiphon_env_region) == "$1" ]]; }
     _psiphon_socks_ready() { [[ $1 == 1081 ]]; }
     psiphon_is_managed() { [[ -f $STATE_DIR/psiphon.json ]]; }

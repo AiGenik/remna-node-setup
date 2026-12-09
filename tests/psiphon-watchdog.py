@@ -148,7 +148,23 @@ printf '%s -> %s\n' "$EGRESS_REGION" "$next"''')
         print('OK: 403, /sorry, same region, next region, cooldown, reply reset, 429 and restoration')
 
 
+def installer_fixture():
+    probe = runpy.run_path(str(PROJECT_DIR / 'lib/psiphon-gemini.py'))
+    check = (
+        '#!/usr/bin/env bash\n'
+        + probe['GET_REDIRECT']
+        + 'curl ' + probe['POST_TRANSFER'] + 'https://gemini.google.com/_/StreamGenerate\n'
+        + '# 1060 decides first:\n'
+        + probe['POST_BODY_HEURISTIC']
+    )
+    print(f'put "/usr/local/sbin/$P-watchdog" <<\'WATCHDOG\'\n{UPSTREAM_WATCHDOG}WATCHDOG')
+    print(f'put "/usr/local/sbin/$P-gemini-check" <<\'GEMINI\'\n{check}GEMINI')
+
+
 if __name__ == '__main__':
+    if sys.argv[1:] == ['--installer-fixture']:
+        installer_fixture()
+        sys.exit(0)
     original = UPSTREAM_WATCHDOG
     if len(sys.argv) == 2:
         installer = Path(sys.argv[1]).read_text(encoding='utf-8')
