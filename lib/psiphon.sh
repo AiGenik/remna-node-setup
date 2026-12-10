@@ -13,6 +13,7 @@ _psiphon_gemini_check=/usr/local/sbin/vps-psiphon-gemini-check
 _psiphon_upstream_watchdog=/usr/local/sbin/vps-psiphon-watchdog
 _psiphon_watchdog_dir=/usr/local/libexec/vps-psiphon
 _psiphon_watchdog_dropin=/etc/systemd/system/vps-psiphon-watchdog.service.d/55-gemini-failover.conf
+_psiphon_watchdog_timer_dropin=/etc/systemd/system/vps-psiphon-watchdog.timer.d/55-gemini-failover.conf
 _psiphon_watchdog_lock=/run/lock/vps-psiphon-watchdog.lock
 _psiphon_config_dir=/opt/vps-psiphon/config
 _psiphon_default_region_pool='NL DE SE FI GB US'
@@ -32,6 +33,7 @@ _psiphon_install_paths=(
     "$_psiphon_watchdog_dir/watchdog"
     "$_psiphon_watchdog_dir/gemini-check"
     "$_psiphon_watchdog_dropin"
+    "$_psiphon_watchdog_timer_dropin"
 )
 
 _psiphon_marker() {
@@ -442,6 +444,24 @@ psiphon_check_gemini() (
     return "$result"
 )
 
+_psiphon_probe_exit() {
+    local port=$1 mode=$2 report=$3 ip_file=${4:-} previous=${5:-} address=''
+    if [[ -n $ip_file ]]; then
+        address=$(_psiphon_exit_ip "$port" 2>/dev/null) || address=''
+        printf '%s\n' "${address:-$previous}" > "$ip_file" || return 1
+    fi
+    if [[ -n $previous ]]; then
+        if [[ -z $address || $address == "$previous" ]]; then
+            warn 'Смену выходного IP Psiphon не удалось подтвердить.'
+            return 5
+        fi
+        info "Выходной IP Psiphon изменился ($previous → $address)."
+        psiphon_check_gemini "$port" "$mode" "$report" '' "$address"
+    else
+        psiphon_check_gemini "$port" "$mode" "$report"
+    fi
+}
+
 psiphon_outbound() {
     local port=${1:-}
     if [[ -z $port ]]; then
@@ -501,8 +521,9 @@ _psiphon_publish_watchdog_file() {
 }
 
 _psiphon_install_watchdog() (
-    local stage path launch lock_fd=${1:-}
-    local -a paths=("$_psiphon_watchdog_dir/watchdog" "$_psiphon_watchdog_dir/gemini-check" "$_psiphon_watchdog_dropin")
+    local stage path launch lock_fd=${1:-} restart_timer=no
+    local -a paths=("$_psiphon_watchdog_dir/watchdog" "$_psiphon_watchdog_dir/gemini-check"
+        "$_psiphon_watchdog_dropin" "$_psiphon_watchdog_timer_dropin")
     stage=$(mktemp -d "$STATE_DIR/.psiphon-watchdog.XXXXXX") || return 1
     trap 'rm -rf -- "$stage"' EXIT
     if [[ -z $lock_fd ]]; then
@@ -514,29 +535,40 @@ _psiphon_install_watchdog() (
     _psiphon_build_watchdog "$stage" "$_psiphon_upstream_watchdog" "$_psiphon_gemini_check" ||
         { fail 'Установленные проверки Psiphon несовместимы с автосменой выхода Gemini.'; return 1; }
     printf '[Service]\nExecStart=\nExecStart=%s/watchdog\n' "$_psiphon_watchdog_dir" > "$stage/dropin" || return 1
-    for path in "$_psiphon_watchdog_dir" "${_psiphon_watchdog_dropin%/*}" "${paths[@]}"; do
+    printf '%s\n' '[Timer]' 'OnBootSec=' 'OnUnitActiveSec=' 'OnActiveSec=60s' \
+        'OnUnitInactiveSec=60s' 'AccuracySec=5s' > "$stage/timer" || return 1
+    for path in "$_psiphon_watchdog_dir" "${_psiphon_watchdog_dropin%/*}" "${_psiphon_watchdog_timer_dropin%/*}" "${paths[@]}"; do
         [[ ! -L $path ]] || { fail "Обнаружена сторонняя ссылка $path."; return 1; }
     done
     if [[ -e $_psiphon_watchdog_dropin ]] && ! cmp -s "$stage/dropin" "$_psiphon_watchdog_dropin"; then
         fail "Обнаружены внешние настройки systemd в $_psiphon_watchdog_dropin."
         return 1
     fi
+    if [[ -e $_psiphon_watchdog_timer_dropin ]] && ! cmp -s "$stage/timer" "$_psiphon_watchdog_timer_dropin"; then
+        fail "Обнаружены внешние настройки systemd в $_psiphon_watchdog_timer_dropin."
+        return 1
+    fi
     launch=$(systemctl show -p ExecStart --value "$_psiphon_watchdog") || return 1
     if [[ $launch == *"path=$_psiphon_watchdog_dir/watchdog ;"* ]] &&
         cmp -s "$stage/watchdog" "${paths[0]}" && cmp -s "$stage/gemini-check" "${paths[1]}" &&
-        cmp -s "$stage/dropin" "${paths[2]}" && [[ -x ${paths[0]} && -x ${paths[1]} ]]; then
+        cmp -s "$stage/dropin" "${paths[2]}" && cmp -s "$stage/timer" "${paths[3]}" &&
+        [[ -x ${paths[0]} && -x ${paths[1]} ]]; then
         return 0
     fi
+    if [[ ! -e ${paths[3]} ]] && systemctl is-active --quiet "$_psiphon_timer"; then restart_timer=yes; fi
     path_snapshot "$stage" "${paths[@]}" || return 1
-    if mkdir -p -- "$_psiphon_watchdog_dir" "${_psiphon_watchdog_dropin%/*}" &&
+    if mkdir -p -- "$_psiphon_watchdog_dir" "${_psiphon_watchdog_dropin%/*}" "${_psiphon_watchdog_timer_dropin%/*}" &&
         _psiphon_publish_watchdog_file "$stage/watchdog" "${paths[0]}" 0755 &&
         _psiphon_publish_watchdog_file "$stage/gemini-check" "${paths[1]}" 0755 &&
-        _psiphon_publish_watchdog_file "$stage/dropin" "${paths[2]}" 0644 && systemctl daemon-reload &&
+        _psiphon_publish_watchdog_file "$stage/dropin" "${paths[2]}" 0644 &&
+        _psiphon_publish_watchdog_file "$stage/timer" "${paths[3]}" 0644 && systemctl daemon-reload &&
         launch=$(systemctl show -p ExecStart --value "$_psiphon_watchdog") &&
-        [[ $launch == *"path=$_psiphon_watchdog_dir/watchdog ;"* ]]; then
+        [[ $launch == *"path=$_psiphon_watchdog_dir/watchdog ;"* ]] &&
+        { [[ $restart_timer == no ]] || systemctl restart "$_psiphon_timer"; }; then
         return 0
     fi
-    if ! path_restore "$stage" "${paths[@]}" || ! systemctl daemon-reload; then
+    if ! path_restore "$stage" "${paths[@]}" || ! systemctl daemon-reload ||
+        { [[ $restart_timer == yes ]] && ! systemctl restart "$_psiphon_timer"; }; then
         trap - EXIT
         warn "Резервная копия watchdog Psiphon сохранена в $stage."
     fi
@@ -663,15 +695,21 @@ _psiphon_finish_install() {
 
 _psiphon_install() (
     local region=$1 port=$2 mode=${3:-configure} managed=no stage path listeners touched=no
+    local report=${4:-} action=${5:-apply} ip_file=${6:-} previous_ip=${7:-} cache extras
     local old_active=no old_enabled=no old_timer_active=no old_timer_enabled=no
     local resolved target_version target_commit target_image installed old_version old_commit old_image guard_fd
     _psiphon_docker_ready || return 1
-    for path in "/etc/systemd/system/$_psiphon_service.d" "/etc/systemd/system/$_psiphon_timer.d"; do
-        if [[ -e $path || -L $path ]]; then
-            fail "Обнаружены внешние настройки systemd в $path."
-            return 1
-        fi
-    done
+    path=/etc/systemd/system/$_psiphon_service.d
+    if [[ -e $path || -L $path ]]; then
+        fail "Обнаружены внешние настройки systemd в $path."
+        return 1
+    fi
+    path=${_psiphon_watchdog_timer_dropin%/*}
+    if [[ -e $path || -L $path ]]; then
+        [[ -d $path && ! -L $path ]] || { fail "Обнаружены внешние настройки systemd в $path."; return 1; }
+        extras=$(find "$path" -mindepth 1 -maxdepth 1 ! -path "$_psiphon_watchdog_timer_dropin" -print -quit) || return 1
+        [[ -z $extras ]] || { fail "Обнаружены внешние настройки systemd в $path."; return 1; }
+    fi
     if psiphon_is_managed; then
         managed=yes
         for path in "${_psiphon_install_paths[@]}"; do
@@ -729,7 +767,15 @@ _psiphon_install() (
     path_snapshot "$stage" "${_psiphon_install_paths[@]}" || return 1
     touched=yes
     if [[ $old_timer_active == yes ]]; then systemctl stop "$_psiphon_timer" || return 1; fi
-    info "Настраивается Psiphon $target_version с автосменой IP и региона. Ожидание туннеля до 2 минут."
+    if [[ $action == ip && $managed == yes ]]; then
+        cache=$_psiphon_config_dir/ca.psiphon.PsiphonTunnel.tunnel-core
+        if [[ -e $cache || -L $cache ]]; then
+            [[ $(realpath -e -- "$_psiphon_config_dir") == "$_psiphon_config_dir" && ! -L $cache ]] ||
+                { fail 'Хранилище Psiphon не соответствует управляемой установке.'; return 1; }
+            systemctl stop "$_psiphon_service" && mv -T -- "$cache" "$stage/exit-cache" || return 1
+        fi
+    fi
+    info "Настраивается Psiphon $target_version с автосменой IP. Ожидание туннеля до 2 минут."
     if ! env -u DOCKER_HOST -u DOCKER_CONTEXT -u BASH_ENV -u ENV -u NAME -u HTTP_PORT -u DEVICE_REGION \
         bash "$stage/install.sh" --region "$region" --socks-port "$port" --bind-loopback \
         --bulk-test-mb 0 --impersonate --no-http --no-watchdog --tunnel-pool 1 --image "$target_image" \
@@ -758,8 +804,8 @@ _psiphon_install() (
         { fail 'Не удалось подтвердить безопасную конфигурацию SOCKS5 Psiphon.'; return 1; }
     _psiphon_install_watchdog "$guard_fd" || return 1
     if [[ $mode == configure ]]; then
-        _psiphon_wait_exit "$port" "${4:-}" || return
-        psiphon_check_gemini "$port" configure "${4:-}" || return $?
+        _psiphon_wait_exit "$port" "$report" || return
+        _psiphon_probe_exit "$port" configure "$report" "$ip_file" "$previous_ip" || return
     elif ! _psiphon_socks_ready "$port"; then
         fail "SOCKS5 на 127.0.0.1:$port не отвечает после обновления."
         return 1
@@ -802,27 +848,33 @@ psiphon_select_settings() {
 
 psiphon_apply_settings() {
     local region=$1 port=$2 image current
+    local report=${3:-} action=${4:-apply} ip_file=${5:-} previous_ip=${6:-}
     if psiphon_is_managed; then
         current=$(_psiphon_settings_region) || return 1
         image=$(jq -er '.image' "$(_psiphon_marker)") || return 1
         if [[ $current == "$region" && $(jq -er '.port' "$(_psiphon_marker)") == "$port" &&
               $(enabled "$_psiphon_service") == yes ]] &&
             _psiphon_verify_timer && _psiphon_verify_config "$region" "$port" "$image"; then
-            _psiphon_wait_exit "$port" "${3:-}" || return
-            psiphon_check_gemini "$port" check "${3:-}"
+            if [[ $action == ip ]]; then
+                psiphon_reconnect_same_region "${region%%,*}" "$port" "$ip_file" "$previous_ip"
+                return
+            fi
+            _psiphon_wait_exit "$port" "$report" || return
+            _psiphon_probe_exit "$port" check "$report" "$ip_file"
             return
         fi
     elif _psiphon_existing_install; then
         _psiphon_external_endpoint "$port" || { fail 'Внешний SOCKS5 Psiphon недоступен.'; return 1; }
-        psiphon_check_gemini "$port" check "${3:-}"
+        psiphon_check_gemini "$port" check "$report"
         return
     fi
-    _psiphon_install "$region" "$port" configure "${3:-}"
+    _psiphon_install "$region" "$port" configure "$report" "$action" "$ip_file" "$previous_ip"
 }
 
 # Keep an existing country list, starting at the country the operator chose.
 _psiphon_region_first() {
     local chosen=$1 regions=$2 prefix
+    if [[ -z $chosen ]]; then printf '\n'; return; fi
     if [[ ,$regions, == *,"$chosen",* ]]; then
         prefix=${regions%%"$chosen"*}
         printf '%s\n' "${regions#"$prefix"}${prefix:+,${prefix%,}}"
@@ -831,46 +883,100 @@ _psiphon_region_first() {
     fi
 }
 
-psiphon_setup_phase() {
-    local status consent chosen attempted=' ' candidate suggested current
+_psiphon_exit_choice() {
+    local region=$1 answer
+    if [[ -n $region ]]; then
+        info "  [1] Сменить IP в $region" >&2
+    else
+        info '  [1] Переподключиться в режиме auto' >&2
+    fi
+    info '  [2] Сменить регион' >&2
+    info '  [0] Назад' >&2
+    while answer=$(prompt '  Действие →' 0); do
+        case $answer in
+            1) printf 'ip\n'; return ;;
+            2) printf 'region\n'; return ;;
+            0|q|Q) printf 'cancel\n'; return ;;
+            *) warn 'Выберите 1, 2 или 0.' ;;
+        esac
+    done
+    return 1
+}
+
+_psiphon_retry_loop() {
+    local action=$1 status=$2 ip_file=$3
+    shift 3
+    local chosen attempted=' ' candidate suggested current previous_ip='' pool
     local -a candidates=()
+    while true; do
+        ui_install_checkpoint || return
+        current=${PSIPHON_REGION%%,*}
+        case $action in
+            choose)
+                action=$(_psiphon_exit_choice "$current") || {
+                    ui_install_checkpoint || return
+                    return "$status"
+                }
+                ;;
+            cancel) return "$status" ;;
+            region)
+                pool=${PSIPHON_RETRY_POOL:-$PSIPHON_REGION}
+                suggested=''
+                read -r -a candidates <<< "${pool//,/ } $_psiphon_default_region_pool"
+                for candidate in "${candidates[@]}"; do
+                    if [[ $candidate != "$current" && $attempted != *" $candidate "* ]]; then suggested=$candidate; break; fi
+                done
+                chosen=$(wizard_input 'Новый регион Psiphon (auto или код страны, 0 — назад)' \
+                    "$suggested" _psiphon_new_region "$current" retry-menu) || {
+                    ui_install_checkpoint || return
+                    return "$status"
+                }
+                if [[ $chosen == 0 ]]; then action=choose; continue; fi
+                if [[ $pool == *,* ]]; then
+                    PSIPHON_REGION=$(_psiphon_region_first "$chosen" "$pool") || return 1
+                else
+                    PSIPHON_REGION=$chosen
+                fi
+                previous_ip=''
+                action=apply
+                ;;
+            apply|ip)
+                : > "$ip_file" || return 1
+                status=0
+                "$@" psiphon_apply_settings "$PSIPHON_REGION" "$PSIPHON_PORT" setup-result \
+                    "$action" "$ip_file" "$previous_ip" || status=$?
+                case $status in
+                    0) PSIPHON_RETRY_APPLIED=yes; return 0 ;;
+                    5|21|22|23) ;;
+                    *) return "$status" ;;
+                esac
+                if ! psiphon_is_managed && _psiphon_existing_install; then return "$status"; fi
+                if [[ -s $ip_file ]]; then IFS= read -r previous_ip < "$ip_file" || return 1; fi
+                attempted+="$current "
+                action=choose
+                ;;
+        esac
+    done
+}
+
+_psiphon_retry_menu() {
+    local action=$1 status=$2 stage result=0
+    shift 2
+    stage=$(mktemp -d "$STATE_DIR/.psiphon-retry.XXXXXX") || return 1
+    _psiphon_retry_loop "$action" "$status" "$stage/ip" "$@" || result=$?
+    rm -rf -- "$stage"
+    return "$result"
+}
+
+psiphon_setup_phase() {
+    local status=0 PSIPHON_RETRY_APPLIED=no
     if [[ ${UI_INTERACTIVE:-no} != yes ]]; then
         "$@" psiphon_apply_settings "$PSIPHON_REGION" "$PSIPHON_PORT"
         return
     fi
-    while true; do
-        status=0
-        "$@" psiphon_apply_settings "$PSIPHON_REGION" "$PSIPHON_PORT" setup-result || status=$?
-        case $status in
-            21) if [[ -z ${UI_INSTALL_CANCEL_FILE:-} ]]; then status=1; fi ;;
-            22) if [[ -z ${UI_INSTALL_CANCEL_FILE:-} ]]; then status=2; fi ;;
-            23) if [[ -z ${UI_INSTALL_CANCEL_FILE:-} ]]; then status=3; fi ;;
-            *) return "$status" ;;
-        esac
-        ui_install_checkpoint || return
-        if ! psiphon_is_managed && _psiphon_existing_install; then return "$status"; fi
-        consent=$(yes_no 'Выбрать другой регион Psiphon и проверить Gemini?' n) || {
-            ui_install_checkpoint || return
-            return "$status"
-        }
-        [[ $consent == yes ]] || return "$status"
-        current=${PSIPHON_REGION%%,*}
-        attempted+="$current "
-        suggested=''
-        read -r -a candidates <<< "${PSIPHON_REGION//,/ } $_psiphon_default_region_pool"
-        for candidate in "${candidates[@]}"; do
-            if [[ $attempted != *" $candidate "* ]]; then suggested=$candidate; break; fi
-        done
-        chosen=$(wizard_input 'Новый регион Psiphon (код одной страны)' "$suggested" _psiphon_new_region "$current") || {
-            ui_install_checkpoint || return
-            return "$status"
-        }
-        if [[ $PSIPHON_REGION == *,* ]]; then
-            PSIPHON_REGION=$(_psiphon_region_first "$chosen" "$PSIPHON_REGION") || return 1
-        else
-            PSIPHON_REGION=$chosen
-        fi
-    done
+    _psiphon_retry_menu apply 0 "$@" || status=$?
+    if [[ -z ${UI_INSTALL_CANCEL_FILE:-} && $status =~ ^2[123]$ ]]; then status=$((status - 20)); fi
+    return "$status"
 }
 
 psiphon_configure() {
@@ -948,7 +1054,7 @@ psiphon_status() {
                 if systemctl is-active --quiet "$_psiphon_timer" 2>/dev/null; then
                     info 'Автосмена Psiphon (watchdog) · активна.'
                 else
-                    warn "Таймер $_psiphon_timer неактивен — автопереключение региона выключено."
+                    warn "Таймер $_psiphon_timer неактивен."
                 fi
                 return 0
             fi
@@ -978,17 +1084,18 @@ psiphon_status() {
         info "Psiphon запущен · SOCKS5 127.0.0.1:$port · туннель ещё не подтверждён."
     fi
     if systemctl is-active --quiet "$_psiphon_timer" 2>/dev/null; then
-        info 'Автосмена Psiphon (watchdog) · активна (защита от RU и отказа Gemini).'
+        info 'Автосмена IP Psiphon (watchdog) · активна.'
     else
-        warn "Таймер $_psiphon_timer неактивен — автопереключение региона выключено."
+        warn "Таймер $_psiphon_timer неактивен. Автосмена IP выключена."
     fi
 }
 
 _psiphon_new_region() {
     local region
+    if [[ ${3:-} == retry-menu && $1 == 0 ]]; then printf '0\n'; return; fi
     region=$(_psiphon_region "$1") || return 1
-    if [[ -z $region || $region == *,* || $region == "$2" ]]; then
-        fail 'Введите код одной другой страны Psiphon.'
+    if [[ $region == *,* || $region == "$2" || ( -z $region && ${3:-} != retry-menu ) ]]; then
+        fail 'Выберите другой регион Psiphon.'
         return 1
     fi
     printf '%s\n' "$region"
@@ -1016,92 +1123,52 @@ _psiphon_menu_region_pool() {
 }
 
 psiphon_check_menu() (
-    local result=0 region consent
+    local result=0 PSIPHON_RETRY_APPLIED=no
     psiphon_check_gemini '' check setup-result || result=$?
     case $result in
-        21|22) ;;
-        3|23) info 'Действия с выходом Psiphon доступны в [2] → [2].'; return 3 ;;
+        21|22|23) ;;
         *) return "$result" ;;
     esac
     if [[ ${UI_INTERACTIVE:-no} != yes ]] || ! psiphon_is_managed; then return "$result"; fi
-    region=$(_psiphon_env_region) || return 1
-    if [[ -z $region ]]; then
-        info 'В режиме auto страна не задана. Выбрать её можно в [2] → [2].'
-        return "$result"
-    fi
-    consent=$(yes_no "Переподключить Psiphon в $region и проверить IP и Gemini?" n) || return "$result"
-    [[ $consent == yes ]] || return "$result"
-    _psiphon_reconnect_menu "$region"
+    _psiphon_managed_retry_menu "$result"
 )
 
-psiphon_connection_menu() (
-    local region choice
+psiphon_connection_menu() {
+    local PSIPHON_RETRY_APPLIED
     if ! psiphon_is_managed; then
         fail 'Смена выхода доступна для Psiphon, настроенного мастером в [2] → [3].'
         return 1
     fi
-    region=$(_psiphon_env_region) || return 1
-    info "Текущий регион Psiphon · ${region:-auto}."
-    info 'На время переподключения сеансы через Psiphon прервутся.'
-    info '  [1] Сменить IP в текущем регионе'
-    info '  [2] Сменить регион Psiphon'
-    info '  [0] Назад'
-    while choice=$(prompt '  Действие →' 0); do
-        case $choice in
-            0|q|Q) return 0 ;;
-            1) _psiphon_reconnect_menu "$region"; return ;;
-            2) _psiphon_choose_region; return ;;
-            *) warn 'Выберите 1, 2 или 0.' ;;
-        esac
+    while true; do
+        PSIPHON_RETRY_APPLIED=no
+        _psiphon_managed_retry_menu 0 || return
+        [[ $PSIPHON_RETRY_APPLIED == yes ]] || return 0
     done
-)
-
-_psiphon_reconnect_menu() {
-    local region=$1 port result=0 consent
-    if [[ -z $region ]]; then
-        warn 'В режиме auto текущая страна не задана.'
-        result=5
-    else
-        port=$(psiphon_active_port) || return 1
-        (
-            release_acquire_lock nowait || return 1
-            require_no_pending || return 1
-            release_run_locked psiphon_reconnect_same_region "$region" "$port"
-        ) || result=$?
-        case $result in 3|5|21|22|23) ;; *) return "$result" ;; esac
-    fi
-    consent=$(yes_no 'Выбрать другой регион Psiphon?' n) || return "$result"
-    [[ $consent == yes ]] || return "$result"
-    _psiphon_choose_region
 }
 
-_psiphon_choose_region() (
-    local current active_region chosen port fallback regions suggested=''
-    local -a pool=()
-    current=$(_psiphon_settings_region) || return 1
-    active_region=$(_psiphon_env_region) || return 1
-    port=$(psiphon_active_port) || return 1
-    regions=$(_psiphon_menu_region_pool "$current") || return 1
-    IFS=',' read -r -a pool <<< "$regions"
-    for fallback in "${pool[@]}"; do
-        if [[ $fallback != "$active_region" ]]; then suggested=$fallback; break; fi
-    done
-    chosen=$(wizard_input 'Новый регион Psiphon (код одной страны)' "$suggested" _psiphon_new_region "$active_region") ||
-        return 0
-    release_acquire_lock nowait || return 1
-    release_run_locked _psiphon_switch_checked_region "$current" "$active_region" "$regions" "$chosen" "$port"
-)
+_psiphon_managed_retry_menu() {
+    local status=$1 saved_region saved_active PSIPHON_REGION PSIPHON_PORT PSIPHON_RETRY_POOL
+    saved_region=$(_psiphon_settings_region) || return 1
+    saved_active=$(_psiphon_env_region) || return 1
+    PSIPHON_REGION=$saved_region
+    PSIPHON_PORT=$(psiphon_active_port) || return 1
+    PSIPHON_RETRY_POOL=$(_psiphon_menu_region_pool "$saved_region") || return 1
+    info "Текущий регион Psiphon · ${saved_active:-auto}."
+    info 'При переподключении сеансы через Psiphon прервутся.'
+    _psiphon_retry_menu choose "$status" _psiphon_run_managed_attempt "$saved_region" "$saved_active" "$PSIPHON_RETRY_POOL"
+}
 
-_psiphon_switch_checked_region() (
-    local current=$1 active_region=$2 regions=$3 chosen=$4 port=$5
+_psiphon_run_managed_attempt() (
+    local current=$1 active_region=$2 regions=$3
+    shift 3
     local locked_region locked_port locked_pool locked_active
+    release_acquire_lock nowait || return 1
     require_no_pending || return 1
     if ! psiphon_is_managed || ! locked_region=$(_psiphon_settings_region) || ! locked_port=$(psiphon_active_port) ||
        ! locked_active=$(_psiphon_env_region) || ! locked_pool=$(_psiphon_menu_region_pool "$locked_region") ||
-       [[ $locked_region != "$current" || $locked_active != "$active_region" || $locked_pool != "$regions" || $locked_port != "$port" ]]; then
+       [[ $locked_region != "$current" || $locked_active != "$active_region" || $locked_pool != "$regions" || $locked_port != "$PSIPHON_PORT" ]]; then
         fail 'Настройки Psiphon изменились. Запустите проверку ещё раз.'
         return 1
     fi
-    chosen=$(_psiphon_region_first "$chosen" "$regions") || return 1
-    psiphon_apply_settings "$chosen" "$port" setup-result
+    release_run_locked "$@"
 )

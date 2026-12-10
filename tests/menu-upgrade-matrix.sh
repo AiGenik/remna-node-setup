@@ -27,7 +27,8 @@ UI_CLEAR=no
 
 # shellcheck disable=SC2317,SC2329 # The menu calls these fixture functions from sourced modules.
 (
-    rc=22 managed=yes pending=no busy=no saved='CA,DE,NL' pool_changed=no reconnect_result=5
+    rc=22 managed=yes pending=no busy=no saved='CA,DE,NL' pool_changed=no
+    reconnect_result=5 region_result=0 accept_ip_after=0 persist_region=no
     _psiphon_environment="$fixture/check-env"
     printf 'EGRESS_REGION=CA\n' > "$_psiphon_environment"
     psiphon_check_gemini() {
@@ -35,7 +36,9 @@ UI_CLEAR=no
         return "$rc"
     }
     psiphon_is_managed() { [[ $managed == yes ]]; }
-    _psiphon_settings_region() { printf '%s\n' "$saved"; }
+    _psiphon_settings_region() {
+        if [[ -f $fixture/saved-region ]]; then cat "$fixture/saved-region"; else printf '%s\n' "$saved"; fi
+    }
     psiphon_active_port() { echo 1081; }
     release_acquire_lock() {
         [[ $busy == no ]] || return 1
@@ -43,29 +46,38 @@ UI_CLEAR=no
         echo locked > "$fixture/menu-lock"
     }
     require_no_pending() { [[ $pending == no ]]; }
-    psiphon_reconnect_same_region() {
-        require_no_pending || return 1
-        [[ -s "$fixture/menu-lock" && $1 == CA && $2 == 1081 ]] || return 1
-        printf '%s\n' "$1 $2" >> "$fixture/reconnected"
-        return "$reconnect_result"
-    }
-    run_connection() {
-        local expected=$1 input=$2 status=0
-        rm -f -- "$fixture/changed-region" "$fixture/reconnected"
-        psiphon_connection_menu <<< "$input" >"$fixture/screen" 2>"$fixture/prompt" || status=$?
-        [[ $status == "$expected" ]]
-    }
     psiphon_apply_settings() {
-        [[ -s "$fixture/menu-lock" && $3 == setup-result ]] && printf '%s %s\n' "$1" "$2" > "$fixture/changed-region"
+        local count
+        require_no_pending || return 1
+        [[ -s $fixture/menu-lock && $2 == 1081 && $3 == setup-result ]] || return 1
+        printf '%s %s %s %s\n' "$4" "${1:-auto}" "$2" "${6:--}" >> "$fixture/attempts"
+        count=$(wc -l < "$fixture/attempts")
+        printf '198.51.100.%s\n' "$count" > "$5"
+        if [[ $4 == ip ]]; then
+            if (( accept_ip_after > 0 && count >= accept_ip_after )); then return 0; fi
+            return "$reconnect_result"
+        fi
+        [[ $4 == apply ]] || return 1
+        if (( region_result == 0 )) && [[ $persist_region == yes ]]; then
+            printf '%s\n' "$1" > "$fixture/saved-region"
+            sed -i "s/^EGRESS_REGION=.*/EGRESS_REGION=${1%%,*}/" "$_psiphon_environment"
+        fi
+        return "$region_result"
     }
-    check_rejected() {
-        local expected=$1 input=$2 status=0
-        psiphon_check_menu <<< "$input" >"$fixture/screen" 2>"$fixture/prompt" || status=$?
-        [[ $status == "$expected" && ! -e $fixture/changed-region ]]
+    run_menu() {
+        local handler=$1 expected=$2 input=$3 status=0
+        : > "$fixture/attempts"
+        rm -f -- "$fixture/menu-lock"
+        "$handler" <<< "$input" >"$fixture/screen" 2>"$fixture/prompt" || status=$?
+        if [[ $status != "$expected" ]]; then
+            printf 'Expected %s from %s, got %s\n' "$expected" "$handler" "$status" >&2
+            cat "$fixture/prompt" >&2
+            return 1
+        fi
     }
     for rc in 0 1 2 3 4; do
-        check_rejected "$rc" $'y\nNL'
-        [[ ! -s $fixture/prompt ]]
+        run_menu psiphon_check_menu "$rc" 1
+        [[ ! -s $fixture/prompt && ! -s $fixture/attempts ]]
     done
     (
         psiphon_check_gemini() { warn 'Google запросил проверку необычного трафика.'; return 3; }
@@ -78,65 +90,78 @@ UI_CLEAR=no
         if grep -Fq 'Команда завершилась с ошибкой.' "$fixture/prompt"; then exit 1; fi
     )
     rc=22 managed=no
-    check_rejected 22 $'y\nNL'
-    [[ ! -s $fixture/prompt ]]
+    run_menu psiphon_check_menu 22 1
+    [[ ! -s $fixture/prompt && ! -s $fixture/attempts ]]
     managed=yes
-    check_rejected 22 ''
-    grep -Fq 'Переподключить Psiphon в CA и проверить IP и Gemini?' "$fixture/prompt"
-    [[ ! -e $fixture/reconnected ]]
+    run_menu psiphon_check_menu 22 0
+    grep -Fq '[1] Сменить IP в CA' "$fixture/prompt"
+    grep -Fq '[2] Сменить регион' "$fixture/prompt"
+    [[ ! -s $fixture/attempts ]]
     busy=yes
-    check_rejected 1 $'y\ny\n'
+    run_menu psiphon_check_menu 1 1
+    [[ ! -s $fixture/attempts ]]
     busy=no pending=yes
-    check_rejected 1 $'y\ny\n'
+    run_menu psiphon_check_menu 1 1
+    [[ ! -s $fixture/attempts ]]
     pending=no rc=21
-    psiphon_check_menu <<< $'y\ny\n' >"$fixture/screen" 2>"$fixture/prompt"
-    [[ $(<"$fixture/reconnected") == 'CA 1081' && $(<"$fixture/changed-region") == 'DE,NL,CA 1081' ]]
+    run_menu psiphon_check_menu 0 $'1\n2\n'
+    [[ $(<"$fixture/attempts") == $'ip CA,DE,NL 1081 -\napply DE,NL,CA 1081 -' ]]
 
     reconnect_result=0
-    run_connection 0 '1'
-    [[ $(<"$fixture/reconnected") == 'CA 1081' && ! -e $fixture/changed-region ]]
-    if grep -Fq 'Выбрать другой регион' "$fixture/prompt"; then exit 1; fi
-    for reconnect_result in 3 5 21 22; do
-        run_connection "$reconnect_result" $'1\nn'
-        [[ -s $fixture/reconnected && ! -e $fixture/changed-region ]]
-        grep -Fq 'Выбрать другой регион' "$fixture/prompt"
+    run_menu psiphon_connection_menu 0 $'1\n1\n1\n0'
+    [[ $(<"$fixture/attempts") == $'ip CA,DE,NL 1081 -\nip CA,DE,NL 1081 -\nip CA,DE,NL 1081 -' ]]
+    for reconnect_result in 5 21 22 23; do
+        run_menu psiphon_connection_menu "$reconnect_result" $'1\n0'
+        [[ $(<"$fixture/attempts") == 'ip CA,DE,NL 1081 -' ]]
+        [[ $(grep -Fc '[1] Сменить IP в CA' "$fixture/prompt") == 2 ]]
     done
     reconnect_result=4
-    run_connection 4 $'1\ny'
-    [[ -s $fixture/reconnected && ! -e $fixture/changed-region ]]
-    if grep -Fq 'Выбрать другой регион' "$fixture/prompt"; then exit 1; fi
-    run_connection 0 $'2\nNL'
-    [[ ! -e $fixture/reconnected && $(<"$fixture/changed-region") == 'NL,CA,DE 1081' ]]
-    run_connection 0 0
-    [[ ! -e $fixture/changed-region && ! -e $fixture/reconnected ]]
+    run_menu psiphon_connection_menu 4 $'1\n2\nNL'
+    [[ $(<"$fixture/attempts") == 'ip CA,DE,NL 1081 -' ]]
+    [[ $(grep -Fc '[1] Сменить IP в CA' "$fixture/prompt") == 1 ]]
+    reconnect_result=23 region_result=21 accept_ip_after=5
+    run_menu psiphon_connection_menu 0 $'2\nNL\n1\n1\n1\n1\n0'
+    [[ $(<"$fixture/attempts") == $'apply NL,CA,DE 1081 -\nip NL,CA,DE 1081 198.51.100.1\nip NL,CA,DE 1081 198.51.100.2\nip NL,CA,DE 1081 198.51.100.3\nip NL,CA,DE 1081 198.51.100.4' ]]
+    grep -Fq '[1] Сменить IP в NL' "$fixture/prompt"
+    reconnect_result=0 region_result=0 accept_ip_after=0 persist_region=yes
+    run_menu psiphon_connection_menu 0 $'2\nNL\n1\n0'
+    [[ $(<"$fixture/attempts") == $'apply NL,CA,DE 1081 -\nip NL,CA,DE 1081 -' ]]
+    rm -f -- "$fixture/saved-region"
+    printf 'EGRESS_REGION=CA\n' > "$_psiphon_environment"
+    persist_region=no
+    run_menu psiphon_connection_menu 0 $'2\n0\n0'
+    [[ ! -s $fixture/attempts ]]
     managed=no
-    run_connection 1 '1'
-    [[ ! -e $fixture/changed-region && ! -e $fixture/reconnected ]]
+    run_menu psiphon_connection_menu 1 1
+    [[ ! -s $fixture/attempts ]]
     managed=yes
 
     saved=CA
     printf "REGION_POOL='ZZ CA fi NL FI'\n" >> "$_psiphon_environment"
-    run_connection 0 $'2\n'
+    run_menu psiphon_connection_menu 0 $'2\n\n0'
     grep -Fq '[FI]' "$fixture/prompt"
-    [[ $(<"$fixture/changed-region") == 'FI,NL,CA 1081' ]]
+    [[ $(<"$fixture/attempts") == 'apply FI,NL,CA 1081 -' ]]
     pool_changed=yes
-    run_connection 1 $'2\n'
+    run_menu psiphon_connection_menu 1 $'2\n'
     grep -Fq 'Настройки Psiphon изменились' "$fixture/prompt"
+    [[ ! -s $fixture/attempts ]]
     pool_changed=no
     export SAMPLE_REGION=FI
     printf 'REGION_POOL="%s"\n' "\$SAMPLE_REGION" >> "$_psiphon_environment"
-    run_connection 0 $'2\nauto\nCA\nNL,DE\nnl'
-    [[ $(<"$fixture/changed-region") == 'NL 1081' ]]
+    run_menu psiphon_connection_menu 0 $'2\nCA\nNL,DE\nnl\n0'
+    [[ $(<"$fixture/attempts") == 'apply NL 1081 -' ]]
+    run_menu psiphon_connection_menu 0 $'2\nauto\n0'
+    [[ $(<"$fixture/attempts") == 'apply auto 1081 -' ]]
     saved=''
     printf 'EGRESS_REGION=\n' > "$_psiphon_environment"
-    run_connection 5 $'1\nn'
-    [[ ! -e $fixture/reconnected && ! -e $fixture/changed-region ]]
-    grep -Fq 'В режиме auto текущая страна не задана.' "$fixture/prompt"
+    run_menu psiphon_connection_menu 0 $'1\n0'
+    [[ $(<"$fixture/attempts") == 'ip auto 1081 -' ]]
+    grep -Fq '[1] Переподключиться в режиме auto' "$fixture/prompt"
     # Even on a terminal the CLI command performs only the probe.
-    rm -f "$fixture/changed-region"
+    : > "$fixture/attempts"
     rc=22 command_rc=0
     dispatch psiphon check <<< $'y\nNL' >"$fixture/screen" 2>"$fixture/prompt" || command_rc=$?
-    [[ $command_rc == 2 && ! -s $fixture/prompt && ! -e $fixture/changed-region ]]
+    [[ $command_rc == 2 && ! -s $fixture/prompt && ! -s $fixture/attempts ]]
 )
 
 # Use the actual component menu and progress renderer. The fixture replaces
@@ -151,40 +176,43 @@ UI_CLEAR=no
     _psiphon_existing_install() { [[ ${external:-no} == yes ]]; }
     psiphon_apply_settings() {
         [[ $2 == 1081 && $3 == setup-result ]] || return 1
-        printf '%s\n' "$1" >> "$fixture/attempts"
+        printf '%s %s %s\n' "$4" "${1:-auto}" "${6:--}" >> "$fixture/attempts"
+        printf '198.51.100.%s\n' "$(wc -l < "$fixture/attempts")" > "$5"
         [[ ${1%%,*} == CA ]] || return "$verdict"
     }
     psiphon_status() { :; }
     psiphon_show_profile() { echo 'Профиль готов'; }
 
     verdict=21
-    show_menu <<< $'2\n3\ny\ny\nCA\n\nq' > "$fixture/screen" 2> "$fixture/prompt"
-    [[ $(< "$fixture/attempts") == $'DE\nCA' ]]
+    : > "$fixture/attempts"
+    show_menu <<< $'2\n3\ny\n1\n1\n1\n2\nCA\n\nq' > "$fixture/screen" 2> "$fixture/prompt"
+    [[ $(< "$fixture/attempts") == $'apply DE -\nip DE 198.51.100.1\nip DE 198.51.100.2\nip DE 198.51.100.3\napply CA -' ]]
     grep -Fq 'Профиль готов' "$fixture/screen"
-    for verdict in 21 22 23; do
+    for verdict in 5 21 22 23; do
         : > "$fixture/attempts"
-        show_menu <<< $'2\n3\ny\nn\n\nq' > "$fixture/screen" 2> "$fixture/prompt"
-        [[ $(< "$fixture/attempts") == DE ]]
-        grep -Fq 'Выбрать другой регион' "$fixture/prompt"
+        show_menu <<< $'2\n3\ny\n0\n\nq' > "$fixture/screen" 2> "$fixture/prompt"
+        [[ $(< "$fixture/attempts") == 'apply DE -' ]]
+        grep -Fq '[1] Сменить IP в DE' "$fixture/prompt"
+        grep -Fq '[2] Сменить регион' "$fixture/prompt"
         if grep -Fq 'Команда завершилась с ошибкой.' "$fixture/prompt"; then exit 1; fi
     done
     for verdict in 1 2 3 4; do
         : > "$fixture/attempts"
         show_menu <<< $'2\n3\ny\n\nq' > "$fixture/screen" 2> "$fixture/prompt"
-        [[ $(< "$fixture/attempts") == DE ]]
-        if grep -Fq 'Выбрать другой регион' "$fixture/prompt"; then exit 1; fi
+        [[ $(< "$fixture/attempts") == 'apply DE -' ]]
+        if grep -Fq '[2] Сменить регион' "$fixture/prompt"; then exit 1; fi
     done
     external=yes verdict=21
     show_menu <<< $'2\n3\ny\n\nq' > "$fixture/screen" 2> "$fixture/prompt"
-    if grep -Fq 'Выбрать другой регион' "$fixture/prompt"; then exit 1; fi
+    if grep -Fq '[2] Сменить регион' "$fixture/prompt"; then exit 1; fi
 
     # Confirming a retry suggests an untried region. The next failure still offers a choice.
     : > "$fixture/attempts"
     external=no verdict=23 PSIPHON_REGION='' PSIPHON_PORT=1081
-    psiphon_setup_phase ui_run 'Psiphon' <<< $'y\n\ny\nCA' > "$fixture/screen" 2> "$fixture/prompt"
-    [[ $(< "$fixture/attempts") == $'\nNL\nCA' ]]
-    grep -Fq 'код одной страны) → [NL]' "$fixture/prompt"
-    grep -Fq 'код одной страны) → [DE]' "$fixture/prompt"
+    psiphon_setup_phase ui_run 'Psiphon' <<< $'1\n2\n\n2\nCA' > "$fixture/screen" 2> "$fixture/prompt"
+    [[ $(< "$fixture/attempts") == $'apply auto -\nip auto 198.51.100.1\napply NL -\napply CA -' ]]
+    grep -Fq '0 — назад) → [NL]' "$fixture/prompt"
+    grep -Fq '0 — назад) → [DE]' "$fixture/prompt"
 
     # A retry in the full wizard advances exactly one phase and retains the configured pool.
     UI_INSTALL_CANCEL_FILE=$fixture/cancel
@@ -193,15 +221,16 @@ UI_CLEAR=no
     external=no verdict=22 PSIPHON_REGION=DE,CA,NL PSIPHON_PORT=1081
     UI_INSTALL_PHASES=('Gemini через Psiphon')
     UI_PROGRESS_DONE=0
-    psiphon_setup_phase ui_install_phase <<< $'y\nCA' > "$fixture/screen" 2> "$fixture/prompt"
-    [[ $(< "$fixture/attempts") == $'DE,CA,NL\nCA,NL,DE' && $UI_PROGRESS_DONE == 1 ]]
+    psiphon_setup_phase ui_install_phase <<< $'2\nCA' > "$fixture/screen" 2> "$fixture/prompt"
+    [[ $(< "$fixture/attempts") == $'apply DE,CA,NL -\napply CA,NL,DE -' && $UI_PROGRESS_DONE == 1 ]]
 
-    for keys in q $'y\nq'; do
+    for keys in q $'2\nq'; do
         : > "$UI_INSTALL_CANCEL_FILE"
         : > "$fixture/attempts"
         PSIPHON_REGION='' UI_PROGRESS_DONE=0 result=0
         psiphon_setup_phase ui_install_phase <<< "$keys" > "$fixture/screen" 2> "$fixture/prompt" || result=$?
         [[ $result == 130 && $(wc -l < "$fixture/attempts") == 1 && $UI_PROGRESS_DONE == 0 ]]
+        [[ -z $(find "$STATE_DIR" -maxdepth 1 -name '.psiphon-retry.*' -print -quit) ]]
     done
 )
 

@@ -19,18 +19,43 @@ OLD_PROBE = '#   6. Gemini refuses'
 POOL = '# With a pool (TUNNEL_POOL_SIZE'
 
 POLICY = r'''
-probe=/usr/local/libexec/vps-psiphon/gemini-check
-block=''; limit=${FAIL_THRESHOLD:-2}; gem_rc=-1
+GEMINI_GATE=/var/lib/remna-node-setup/gemini-check.lock
+retry_limit=2
+
+probe_gemini() (
+  local fd now deadline reply status=0
+  [[ ! -L "$GEMINI_GATE" ]] || exit 125
+  exec {fd}>>"$GEMINI_GATE" || exit 125
+  flock -n "$fd" || exit 125
+  now=$(date +%s) || exit 125
+  if read -r deadline _ < "$GEMINI_GATE" && [[ $deadline =~ ^[1-9][0-9]{0,9}$ ]] &&
+     (( deadline > now && deadline - now <= 300 )); then
+    exit 125
+  fi
+  printf '%s check\n' "$((now + 60))" > "$GEMINI_GATE" || exit 125
+  reply=$(timeout --kill-after=3s 30s /usr/local/libexec/vps-psiphon/gemini-check) || status=$?
+  case "$status:$reply" in
+    2:'inconclusive (page answered 429,'*|2:'inconclusive (StreamGenerate answered 429)'*)
+      now=$(date +%s) || exit 125
+      printf '%s google\n' "$((now + 300))" > "$GEMINI_GATE" || exit 125 ;;
+  esac
+  printf '%s\n' "$reply"
+  exit "$status"
+)
+
+block=''; block_threshold=2; gem_rc=125
 if [ "$alive" = 1 ] && [ "$decisive" = 0 ]; then
-  gem="$("$probe")"; gem_rc=$?
-  log "gemini: $gem"
+  gem="$(probe_gemini)"; gem_rc=$?
+  if [ "$gem_rc" != 125 ]; then log "gemini: ${gem:-probe exited with status $gem_rc}"; fi
   case "$gem_rc:$gem" in
-    1:REFUSED*) block=gemini-refused; limit=1 ;;
-    3:CAPTCHA*) block=google-captcha; limit=1 ;;
+    1:REFUSED*) block=gemini-refused; block_threshold=1 ;;
+    3:CAPTCHA*) block=google-captcha; block_threshold=1 ;;
     2:'inconclusive (page answered 403,'*|2:'inconclusive (StreamGenerate answered 403)'*)
-      block=gemini-http-403 ;;
+      block=gemini-http-403; block_threshold=1 ;;
     2:'inconclusive (page sent to /sorry without browser fingerprint)'*|2:'inconclusive (StreamGenerate sent to /sorry)'*)
       block=gemini-sorry ;;
+    124:*|137:*|2:'inconclusive (no reply)'*|2:'inconclusive (page answered 000,'*|2:'inconclusive (page answered nothing,'*)
+      block=gemini-no-reply ;;
   esac
 fi
 
@@ -48,34 +73,19 @@ else
 fi
 [ -n "$kbps" ] && log "throughput ${kbps} KB/s (country ${gl:-?}, server ${sr:-?}${pooltag})${bulk:+; $bulk}${t204:+; generate_204 in ${t204}s}"
 
-mode=''
 if [ -n "$block" ]; then
   gemini_blocks=$(( gemini_blocks + 1 ))
   log "check failed ($block), $gemini_blocks in a row"
-else
+elif [ "$gem_rc" != 125 ]; then
   gemini_blocks=0
-  [ "$gem_rc" = 0 ] && gemini_retry_tunnel=''
-fi
-
-if [ "$decisive" = 1 ] || [ "$fails" -ge "${FAIL_THRESHOLD:-2}" ]; then
-  mode=region
-elif [ -n "$block" ] && [ "$gemini_blocks" -ge "$limit" ]; then
-  now=$(date +%s)
-  # Leave time for a new tunnel to settle. A confirmed failed retry can
-  # escalate at the next check instead of starting another rotation cycle.
-  interval=600
-  if [ -n "$gemini_retry_tunnel" ]; then interval=60; fi
-  if [ "$(( now - last_gemini_rotation ))" -ge "$interval" ]; then
-    last_gemini_rotation=$now
-    if [ -n "$gemini_retry_tunnel" ]; then mode=region; else mode=same; fi
-  else
-    log "Gemini rotation on cooldown ($block)"
-  fi
+  case "$gem_rc:$gem" in
+    0:'ok — Gemini replies,'*) if [ -z "$reason" ]; then retry_count=0; fi ;;
+  esac
 fi
 
 exit_ip() {
   local ip
-  ip="$(curl -fsS --max-time 6 "${S[@]}" https://api.ipify.org 2>/dev/null)" || return 1
+  ip="$(curl -fsS --max-time 4 "${S[@]}" https://api.ipify.org 2>/dev/null)" || return 1
   [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
   printf '%s\n' "$ip"
 }
@@ -86,83 +96,95 @@ restore_tunnel() {
   systemctl stop vps-psiphon.service || return 1
   if [ -e "$data" ]; then mv -T -- "$data" "$backup/failed-data" || return 1; fi
   if [ -e "$backup/data" ]; then mv -T -- "$backup/data" "$data" || return 1; fi
-  cp -p -- "$backup/environment" "$ENV_FILE" &&
-    cp -p -- "$backup/psiphon.config" "$config/psiphon.config" &&
+  cp -p -- "$backup/psiphon.config" "$config/psiphon.config" &&
     systemctl start vps-psiphon.service
 }
 
 rotate() {
-  local config="${CONF_DIR:-/opt/vps-psiphon/config}" data backup old new='' moved='' delay
+  local config="${CONF_DIR:-/opt/vps-psiphon/config}" data backup old new='' candidate delay
   if [[ "$config" != /* || "$config" == / || -L "$config" || ! -f "$config/psiphon.config" ]]; then
     log "rotation skipped: invalid Psiphon configuration directory"
     return 1
   fi
   data="$config/ca.psiphon.PsiphonTunnel.tunnel-core"
   backup=$(mktemp -d -- "$(dirname -- "$config")/.psiphon-rotation.XXXXXXXX") || return 1
-  if ! cp -p -- "$ENV_FILE" "$backup/environment" || ! cp -p -- "$config/psiphon.config" "$backup/psiphon.config"; then
+  if ! cp -p -- "$config/psiphon.config" "$backup/psiphon.config"; then
     rm -rf -- "$backup"
     return 1
   fi
   old=$(exit_ip) || old='?'
-  log "rotating away from exit $old ($mode, ${block:-$reason})"
+  log "rotating away from exit $old in ${EGRESS_REGION:-auto} (${block:-$reason})"
   if ! systemctl stop vps-psiphon.service; then
     rm -rf -- "$backup"
     return 1
   fi
   if [ -e "$data" ] && ! mv -T -- "$data" "$backup/data"; then
-    systemctl start vps-psiphon.service
-    rm -rf -- "$backup"
+    if systemctl start vps-psiphon.service; then
+      rm -rf -- "$backup"
+    else
+      log "restore incomplete, configuration backup: $backup"
+      retry_count=$retry_limit
+    fi
     return 1
   fi
 
-  if [ "$mode" = region ]; then
-    moved="$(/usr/local/sbin/vps-psiphon-advance-region)"
-    if [ -n "$moved" ]; then log "region $moved"; fi
-  else
-    log "retrying in ${EGRESS_REGION:-auto}"
-  fi
-
   if systemctl start vps-psiphon.service; then
-    for delay in 0 3 5 8 12 17; do
+    for delay in 0 2 3 5 7 8; do
       sleep "$delay"
-      new=$(exit_ip) && break
+      candidate=$(exit_ip) || continue
+      if [ "$candidate" != "$old" ]; then new="$candidate"; break; fi
     done
     new_tunnel="$(docker inspect -f '{{.State.StartedAt}}' "${NAME:-vps-psiphon}" 2>/dev/null)"
-    if [ -n "$new_tunnel" ] && [ "$new_tunnel" != "$started" ] &&
-       { [ -n "$new" ] || { systemctl is-active --quiet vps-psiphon.service &&
-         curl -fsS --max-time 8 "${S[@]}" -o /dev/null https://www.gstatic.com/generate_204; }; }; then
-      log "rotated: $old -> ${new:-?}"
-      rm -rf -- "$backup"
-      return 0
+    if [ -n "$new_tunnel" ] && [ "$new_tunnel" != "$started" ]; then
+      if [ -n "$new" ]; then
+        log "rotated: $old -> $new"
+        rm -rf -- "$backup"
+        return 0
+      fi
+      if [ "$old" = '?' ] && curl -fsS --max-time 8 "${S[@]}" -o /dev/null https://www.gstatic.com/generate_204; then
+        log 'tunnel connectivity restored; the exit IP remains unconfirmed'
+        rm -rf -- "$backup"
+        return 0
+      fi
     fi
   fi
   if restore_tunnel "$backup" "$config" "$data"; then
     rm -rf -- "$backup"
   else
     log "restore incomplete, configuration backup: $backup"
+    retry_count=$retry_limit
   fi
   return 1
 }
 
-if [ -n "$mode" ]; then
-  new_tunnel=''
-  if rotate; then
-    fails=0
-    gemini_blocks=0
-    gemini_retry_tunnel=''
-    if [ "$mode" = same ]; then gemini_retry_tunnel=$new_tunnel; fi
-    started=$new_tunnel
-    log_tunnels
+save_state() {
+  local temporary
+  temporary=$(mktemp "${STATE}.XXXXXXXX") || return 1
+  if ! printf 'fails=%q\ntunnel=%q\ngemini_blocks=%q\nretry_count=%q\n' \
+      "$fails" "$started" "$gemini_blocks" "$retry_count" > "$temporary" ||
+      ! mv -f -- "$temporary" "$STATE"; then
+    rm -f -- "$temporary"
+    return 1
+  fi
+}
+
+if [ "$decisive" = 1 ] || [ "$fails" -ge "${FAIL_THRESHOLD:-2}" ] ||
+   { [ -n "$block" ] && [ "$gemini_blocks" -ge "$block_threshold" ]; }; then
+  if [ "$retry_count" -lt "$retry_limit" ]; then
+    retry_count=$(( retry_count + 1 ))
+    save_state || exit 1
+    if rotate; then
+      fails=0
+      gemini_blocks=0
+      log_tunnels
+    fi
+    started="$(docker inspect -f '{{.State.StartedAt}}' "${NAME:-vps-psiphon}" 2>/dev/null)"
+  else
+    log 'automatic IP retries exhausted; waiting for a confirmed recovery'
   fi
 fi
 
-state_tmp=$(mktemp "${STATE}.XXXXXXXX") || exit 1
-if ! printf 'fails=%q\ntunnel=%q\ngemini_blocks=%q\ngemini_retry_tunnel=%q\nlast_gemini_rotation=%q\n' \
-    "$fails" "$started" "$gemini_blocks" "$gemini_retry_tunnel" "$last_gemini_rotation" > "$state_tmp" ||
-    ! mv -f -- "$state_tmp" "$STATE"; then
-  rm -f -- "$state_tmp"
-  exit 1
-fi
+save_state
 '''
 
 
@@ -181,7 +203,7 @@ def adapt(text):
 
     prefix = prefix[:prefix.index(OLD_PROBE)] + prefix[prefix.index(POOL):]
     replacements = (
-        (TRIGGERS, "# Retry Gemini in the current region before moving to the next."),
+        (TRIGGERS, "# Retry a failed exit within the current region, with a bounded retry budget."),
         (
             RUN_SETUP,
             'set -uo pipefail\numask 077\n'
@@ -191,13 +213,12 @@ def adapt(text):
         ),
         (
             TUNNEL_STATE,
-            TUNNEL_STATE + '\ngemini_blocks=0; gemini_retry_tunnel=""; last_gemini_rotation=0',
+            TUNNEL_STATE + '\ngemini_blocks=0; retry_count=0',
         ),
         (
             TUNNEL_RESET,
             'if [ "$tunnel" != "$started" ]; then\n'
-            '  fails=0\n  gemini_blocks=0\nfi\n'
-            '[ "$gemini_retry_tunnel" = "$started" ] || gemini_retry_tunnel=""',
+            '  fails=0\n  gemini_blocks=0\nfi',
         ),
     )
     for original, replacement in replacements:

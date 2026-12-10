@@ -1,5 +1,6 @@
 """Exercise the installed watchdog in an isolated Linux temporary directory."""
 
+import fcntl
 import os
 import subprocess
 import runpy
@@ -68,7 +69,9 @@ case "${@: -1}" in
     while [ "$1" != -o ]; do shift; done
     printf '{"GL":"%s"}' "$EGRESS_REGION" > "$2"
     echo '4096.0 200' ;;
-  *ipify.org) printf '198.51.100.%s\n' "$((1 + $(cat "$TEST/start")))" ;;
+  *ipify.org)
+    if [ -e "$TEST/pin-ip" ]; then cat "$TEST/pin-ip";
+    else printf '198.51.100.%s\n' "$((1 + $(cat "$TEST/start")))"; fi ;;
   *) exit 90 ;;
 esac''')
         program(commands / 'docker', r'''
@@ -80,7 +83,7 @@ esac''')
         program(commands / 'systemctl', r'''
 [ "$2" = vps-psiphon.service ] || exit 90
 case "$1" in
-  stop) ;;
+  stop) grep -q '^retry_count=[12]$' "$TEST/state" || exit 91 ;;
   start)
     if [ -e "$TEST/fail-start" ]; then rm "$TEST/fail-start"; exit 1; fi
     echo "$((1 + $(cat "$TEST/start")))" > "$TEST/start"
@@ -88,12 +91,7 @@ case "$1" in
     mkdir -p "$CONF_DIR/ca.psiphon.PsiphonTunnel.tunnel-core" ;;
   *) exit 90 ;;
 esac''')
-        program(root / 'probe', 'cat "$TEST/reply"; exit "$(cat "$TEST/reply-code")"')
-        program(root / 'advance', r'''
-. "$TEST/environment"
-case "$EGRESS_REGION" in NL) next=DE ;; DE) next=US ;; *) next=NL ;; esac
-sed -i "s/^EGRESS_REGION=.*/EGRESS_REGION=$next/" "$TEST/environment"
-printf '%s -> %s\n' "$EGRESS_REGION" "$next"''')
+        program(root / 'probe', 'echo probe >> "$TEST/probes"; cat "$TEST/reply"; exit "$(cat "$TEST/reply-code")"')
 
         replacements = {
             '/etc/default/vps-psiphon': environment,
@@ -101,9 +99,10 @@ printf '%s -> %s\n' "$EGRESS_REGION" "$next"''')
             '/var/log/vps-psiphon-watchdog.log': root / 'log',
             '/var/lib/vps-psiphon-watchdog.state': root / 'state',
             '/var/lib/vps-psiphon-watchdog.seen': root / 'seen',
+            '/var/lib/remna-node-setup/gemini-check.lock': root / 'gemini-gate',
             '/usr/local/libexec/vps-psiphon/gemini-check': root / 'probe',
-            '/usr/local/sbin/vps-psiphon-advance-region': root / 'advance',
         }
+        assert 'vps-psiphon-advance-region' not in watchdog
         for old, new in replacements.items():
             assert old in watchdog
             watchdog = watchdog.replace(old, str(new))
@@ -122,30 +121,49 @@ printf '%s -> %s\n' "$EGRESS_REGION" "$next"''')
         forbidden = 'inconclusive (page answered 403, without the session fields)'
         challenge = 'inconclusive (StreamGenerate sent to /sorry)'
         reply = 'ok — Gemini replies, and places this exit in USA'
-        check(2, forbidden, 1200, 0, 'NL')
-        check(2, challenge, 1500, 1, 'NL')
+        refused = 'REFUSED — Gemini declines this exit'
+        check(2, forbidden, 1200, 1, 'NL')
         assert not (data / 'previous').exists()
-        check(2, 'inconclusive (StreamGenerate answered 403)', 1530, 1, 'NL')
-        check(2, challenge, 1559, 1, 'NL')
-        check(2, challenge, 1560, 2, 'DE')
-        check(2, 'inconclusive (StreamGenerate answered 429)', 1600, 2, 'DE')
-        check(2, forbidden, 1700, 2, 'DE')
-        check(0, reply, 1800, 2, 'DE')
-        check(2, forbidden, 1900, 2, 'DE')
-        check(2, challenge, 2000, 2, 'DE')
-        check(2, challenge, 2160, 3, 'DE')
-        check(0, reply, 2200, 3, 'DE')
-        check(1, 'REFUSED — Gemini declines this exit', 2760, 4, 'DE')
+        check(2, challenge, 1210, 1, 'NL')
+        assert (root / 'probes').read_text() == 'probe\n'
+        check(2, challenge, 1260, 1, 'NL')
+        check(2, challenge, 1320, 2, 'NL')
+        check(1, refused, 1380, 2, 'NL')
+        check(0, reply, 1440, 2, 'NL')
+        check(2, 'inconclusive (StreamGenerate answered 429)', 1500, 2, 'NL')
+        assert (root / 'gemini-gate').read_text() == '1800 google\n'
+        probes = (root / 'probes').read_text()
+        check(2, forbidden, 1560, 2, 'NL')
+        check(2, forbidden, 1799, 2, 'NL')
+        with (root / 'gemini-gate').open() as interactive_probe:
+            fcntl.flock(interactive_probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            check(2, forbidden, 1800, 2, 'NL')
+            assert (root / 'probes').read_text() == probes
+        check(2, forbidden, 1800, 3, 'NL')
         (data / 'restored').touch()
         (root / 'fail-start').touch()
-        check(1, 'REFUSED — Gemini declines this exit', 2820, 5, 'DE')
+        check(1, refused, 1860, 4, 'NL')
         assert (data / 'restored').exists()
+        check(1, refused, 1920, 4, 'NL')
+        check(0, reply, 1980, 4, 'NL')
+        (root / 'pin-ip').write_text('198.51.100.5\n')
+        check(2, forbidden, 2040, 6, 'NL')
+        assert (data / 'restored').exists()
+        (root / 'pin-ip').unlink()
+        check(2, forbidden, 2100, 7, 'NL')
+        environment.write_text(environment.read_text().replace('EGRESS_REGION=NL\n', 'EGRESS_REGION=\n'))
+        (config / 'psiphon.config').write_text('{"EgressRegion":""}\n')
+        check(0, reply, 2160, 7, '')
+        check(124, '', 2220, 7, '')
+        check(124, '', 2280, 8, '')
+        assert "REGION_POOL='NL DE US'\n" in environment.read_text()
         log = (root / 'log').read_text()
-        assert 'retrying in NL' in log and 'region NL -> DE' in log
+        assert 'in NL (gemini-http-403)' in log and 'in auto (gemini-no-reply)' in log
         assert 'new tunnel failed, restoring previous configuration' in log
-        assert 'Gemini rotation on cooldown' in log
+        assert 'automatic IP retries exhausted' in log
+        assert 'rotated: 198.51.100.5 -> 198.51.100.5' not in log
         assert not list(root.glob('.psiphon-rotation.*'))
-        print('OK: 403, /sorry, same region, next region, cooldown, reply reset, 429 and restoration')
+        print('OK: bounded same-region and auto retries, 403, /sorry, timeout, 429 pause and restoration')
 
 
 def installer_fixture():

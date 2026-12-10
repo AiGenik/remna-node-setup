@@ -406,9 +406,12 @@ resolved=$(_psiphon_prepare_source "$stage_v15" 2>/dev/null)
     _psiphon_install_paths=("$_psiphon_environment")
     _psiphon_gemini_check=$STATE_DIR/probe
     export TEST_PSIPHON_ENV=$_psiphon_environment TEST_AUTO_REPLY=yes TEST_ATTEMPTS=$STATE_DIR/attempts
+    export TEST_PROBES=$STATE_DIR/probes
     cat > "$_psiphon_gemini_check" <<'PROBE'
 #!/bin/sh
-case "$(sed -n 's/^EGRESS_REGION=//p' "$TEST_PSIPHON_ENV")" in
+region=$(sed -n 's/^EGRESS_REGION=//p' "$TEST_PSIPHON_ENV")
+printf '[%s]\n' "$region" >> "$TEST_PROBES"
+case "$region" in
     '')
         if [ "$TEST_AUTO_REPLY" != yes ]; then echo CAPTCHA; exit 3; fi
         echo 'ok — Gemini replies, and places this exit in the configured region' ;;
@@ -430,6 +433,10 @@ INSTALLER
     _psiphon_verify_config() { [[ ${unsafe_config:-no} == no && $(_psiphon_env_region) == "$1" ]]; }
     _psiphon_socks_ready() { [[ $1 == 1081 && ${socks_unavailable:-no} == no ]]; }
     _psiphon_tunnel_connected() { [[ ${tunnel_unavailable:-no} == no ]]; }
+    _psiphon_exit_ip() {
+        [[ -s $STATE_DIR/ips ]] || return 1
+        sed -n "$(wc -l < "$TEST_ATTEMPTS")p" "$STATE_DIR/ips"
+    }
     _psiphon_exit_wait=0
     psiphon_is_managed() { [[ -f $STATE_DIR/psiphon.json ]]; }
     _psiphon_existing_install() { return 1; }
@@ -459,18 +466,28 @@ INSTALLER
     UI_INTERACTIVE=yes PSIPHON_REGION='' PSIPHON_PORT=1081
     TEST_AUTO_REPLY=no
     rc=0
-    psiphon_setup_phase ui_run 'Psiphon' <<< n >"$fixture/fresh-auto-declined" 2>&1 || rc=$?
+    psiphon_setup_phase ui_run 'Psiphon' <<< 0 >"$fixture/fresh-auto-declined" 2>&1 || rc=$?
     [[ $rc == 3 && ! -e $_psiphon_environment && ! -e $STATE_DIR/psiphon.json && ! -e $STATE_DIR/timer-active ]]
-    grep -Fq 'Выбрать другой регион' "$fixture/fresh-auto-declined"
+    grep -Fq '[1] Переподключиться в режиме auto' "$fixture/fresh-auto-declined"
     grep -Fq 'Изменения установки Psiphon отменены.' "$fixture/fresh-auto-declined"
     : > "$TEST_ATTEMPTS"
-    psiphon_setup_phase ui_run 'Psiphon' <<< $'y\nSE' >"$fixture/fresh-auto-retry" 2>&1
+    psiphon_setup_phase ui_run 'Psiphon' <<< $'2\nSE' >"$fixture/fresh-auto-retry" 2>&1
     [[ $PSIPHON_REGION == SE && $(< "$TEST_ATTEMPTS") == $'[]\n[SE]' ]]
     [[ $(_psiphon_env_region) == SE && $(jq -er .region "$STATE_DIR/psiphon.json") == SE ]]
     _psiphon_verify_timer
-    grep -Fq 'код одной страны) → [NL]' "$fixture/fresh-auto-retry"
+    grep -Fq '0 — назад) → [NL]' "$fixture/fresh-auto-retry"
     # Reset only the fixture so the transaction checks below also start clean.
     rm -f -- "$_psiphon_environment" "$STATE_DIR/psiphon.json" "$STATE_DIR/timer-active" "$STATE_DIR/gemini-check.lock"
+    : > "$TEST_ATTEMPTS"
+    : > "$TEST_PROBES"
+    printf '%s\n' 192.0.2.1 192.0.2.1 192.0.2.2 192.0.2.3 > "$STATE_DIR/ips"
+    PSIPHON_REGION=DE
+    psiphon_setup_phase ui_run 'Psiphon' <<< $'1\n1\n2\nSE' >"$fixture/fresh-ip-retry" 2>&1
+    [[ $(< "$TEST_ATTEMPTS") == $'[DE]\n[DE]\n[DE]\n[SE]' ]]
+    [[ $(< "$TEST_PROBES") == $'[DE]\n[DE]\n[SE]' ]]
+    grep -Fq 'Смену выходного IP Psiphon не удалось подтвердить.' "$fixture/fresh-ip-retry"
+    grep -Fq 'Выходной IP Psiphon изменился (192.0.2.1 → 192.0.2.2)' "$fixture/fresh-ip-retry"
+    rm -f -- "$_psiphon_environment" "$STATE_DIR/psiphon.json" "$STATE_DIR/timer-active" "$STATE_DIR/gemini-check.lock" "$STATE_DIR/ips"
     TEST_AUTO_REPLY=yes
     UI_INTERACTIVE=no
     rc=0
@@ -519,29 +536,29 @@ INSTALLER
     # A running auto configuration takes the probe-only path. A challenge must still offer a retry.
     TEST_AUTO_REPLY=no PSIPHON_REGION=''
     : > "$TEST_ATTEMPTS"
-    psiphon_setup_phase ui_run 'Psiphon' <<< $'y\nSE' >"$fixture/existing-auto-retry" 2>&1
+    psiphon_setup_phase ui_run 'Psiphon' <<< $'2\nSE' >"$fixture/existing-auto-retry" 2>&1
     [[ $(< "$TEST_ATTEMPTS") == '[SE]' && $(_psiphon_env_region) == SE ]]
-    grep -Fq 'Выбрать другой регион' "$fixture/existing-auto-retry"
+    grep -Fq '[1] Переподключиться в режиме auto' "$fixture/existing-auto-retry"
     _psiphon_verify_timer
 
     PSIPHON_REGION=''
     cp -- "$STATE_DIR/psiphon.json" "$fixture/before-auto"
     rc=0
-    psiphon_setup_phase ui_run 'Psiphon' <<< n >"$fixture/existing-auto-declined" 2>&1 || rc=$?
+    psiphon_setup_phase ui_run 'Psiphon' <<< 0 >"$fixture/existing-auto-declined" 2>&1 || rc=$?
     [[ $rc == 3 && $(_psiphon_env_region) == SE ]]
     cmp -s -- "$fixture/before-auto" "$STATE_DIR/psiphon.json"
     _psiphon_verify_timer
     grep -Fq 'восстановлен регион SE.' "$fixture/existing-auto-declined"
 
     rc=0
-    tunnel_unavailable=yes psiphon_setup_phase ui_run 'Psiphon' <<< n >"$fixture/socks-unavailable" 2>&1 || rc=$?
+    tunnel_unavailable=yes psiphon_setup_phase ui_run 'Psiphon' <<< 0 >"$fixture/socks-unavailable" 2>&1 || rc=$?
     [[ $rc == 2 && $(_psiphon_env_region) == SE ]]
-    grep -Fq 'Выбрать другой регион' "$fixture/socks-unavailable"
+    grep -Fq '[2] Сменить регион' "$fixture/socks-unavailable"
     grep -Fq 'Туннель Psiphon не подключился' "$fixture/socks-unavailable"
     rc=0
-    unsafe_config=yes psiphon_setup_phase ui_run 'Psiphon' <<< n >"$fixture/unsafe-config" 2>&1 || rc=$?
+    unsafe_config=yes psiphon_setup_phase ui_run 'Psiphon' <<< 0 >"$fixture/unsafe-config" 2>&1 || rc=$?
     [[ $rc == 1 && $(_psiphon_env_region) == SE ]]
-    if grep -Fq 'Выбрать другой регион' "$fixture/unsafe-config"; then exit 1; fi
+    if grep -Fq '[2] Сменить регион' "$fixture/unsafe-config"; then exit 1; fi
 )
 
 printf '%s\n' 'psiphon-smoke OK'

@@ -236,6 +236,24 @@ jq -e '
 psiphon_profile_merge all --ru <<< "$ru_merged" | jq -e '
     all(.routing.rules[] | select((.ruleTag // "") | startswith("ru-")); has("localIP") | not)
 ' >/dev/null
+ru_shadowed=$(psiphon_profile all --ru | jq '
+    .routing.rules |= ([{type:"field",ruleTag:"dns",port:"53",outboundTag:"DIRECT"},
+                       {type:"field",ruleTag:"default",network:"tcp,udp",outboundTag:"DIRECT"}]
+        + map(if .ruleTag == "ru-psiphon-tcp-ip" then .domain = null else . end)
+        + [{type:"field",ruleTag:"manual",port:"1234",outboundTag:"DIRECT"}])
+')
+ru_reordered=$(psiphon_profile_merge '192.0.2.9' --ru <<< "$ru_shadowed")
+jq -e '
+    [.routing.rules[].ruleTag] == ["dns", "youtube-direct", "gemini-psiphon-block-quic", "gemini-psiphon-tcp",
+        "ru-psiphon-quic-domain", "ru-psiphon-tcp-domain", "ru-psiphon-quic-ip", "ru-psiphon-tcp-ip", "default", "manual"] and
+    all(.routing.rules[] | select(.ruleTag | startswith("ru-")); (has("localIP") | not) and
+        (if .ruleTag | endswith("-ip") then (has("domain") | not) and .ip == ["geoip:ru"]
+         else (has("ip") | not) and .domain == ["geosite:category-ru"] end))
+' <<< "$ru_reordered" >/dev/null
+[[ $(psiphon_profile_merge '192.0.2.9' --ru <<< "$ru_reordered") == "$ru_reordered" ]]
+ru_new=$(jq '.routing.rules |= map(select(.ruleTag | startswith("ru-") | not))' <<< "$ru_shadowed" |
+    psiphon_profile_merge all --ru)
+[[ $ru_new == "$ru_reordered" ]]
 bad=$(jq '.outbounds[1].settings.port = 1081' <<< "$original")
 if psiphon_profile_merge '192.0.2.9' <<< "$bad" >/dev/null 2>&1; then exit 1; fi
 printf '%s\n' 'Проверены одно обновление сети, автоматический режим и шаблон Gemini.'

@@ -18,9 +18,10 @@ source "$PROJECT_DIR/lib/psiphon.sh"
 _psiphon_environment="$fixture/environment"
 _psiphon_watchdog_dir="$fixture/libexec"
 _psiphon_watchdog_dropin="$fixture/systemd/55-gemini-failover.conf"
+_psiphon_watchdog_timer_dropin="$fixture/systemd-timer/55-gemini-failover.conf"
 _psiphon_watchdog_lock="$fixture/watchdog.lock"
 _psiphon_install_paths=("$_psiphon_environment" "$_psiphon_watchdog_dir/watchdog"
-    "$_psiphon_watchdog_dir/gemini-check" "$_psiphon_watchdog_dropin")
+    "$_psiphon_watchdog_dir/gemini-check" "$_psiphon_watchdog_dropin" "$_psiphon_watchdog_timer_dropin")
 export WATCHDOG_TEST_TRACE="$fixture/trace"
 current_path=/usr/local/sbin/vps-psiphon-watchdog
 foreign=no
@@ -36,9 +37,13 @@ systemctl() {
             printf '{ path=%s ; }\n' "$current_path" ;;
         daemon-reload) printf 'reload\n' >> "$WATCHDOG_TEST_TRACE" ;;
         'enable --now vps-psiphon-watchdog.timer')
-            [[ -x $_psiphon_watchdog_dir/watchdog && -s $_psiphon_watchdog_dropin ]] || return 1
+            [[ -x $_psiphon_watchdog_dir/watchdog && -s $_psiphon_watchdog_dropin &&
+                -s $_psiphon_watchdog_timer_dropin ]] || return 1
+            touch "$fixture/timer-active"
             printf 'enable timer\n' >> "$WATCHDOG_TEST_TRACE" ;;
-        'is-active --quiet vps-psiphon-watchdog.timer'|'is-enabled --quiet vps-psiphon-watchdog.timer') : ;;
+        'restart vps-psiphon-watchdog.timer') printf 'restart timer\n' >> "$WATCHDOG_TEST_TRACE" ;;
+        'is-active --quiet vps-psiphon-watchdog.timer'|'is-enabled --quiet vps-psiphon-watchdog.timer')
+            [[ -e $fixture/timer-active ]] ;;
         *) printf 'Unexpected systemctl arguments %s\n' "$*" >&2; return 1 ;;
     esac
 }
@@ -47,7 +52,7 @@ _psiphon_verify_config() { :; }
 _psiphon_socks_ready() { :; }
 _psiphon_tunnel_connected() { :; }
 _psiphon_existing_install() { return 1; }
-active() { printf 'no\n'; }
+active() { if [[ $1 == "$_psiphon_timer" && -e $fixture/timer-active ]]; then printf 'yes\n'; else printf 'no\n'; fi; }
 enabled() { printf 'no\n'; }
 ss() { :; }
 psiphon_is_managed() { [[ -s $fixture/psiphon.json ]]; }
@@ -68,13 +73,15 @@ INSTALL
 _psiphon_install US 1080 configure
 diff -u <(printf 'install upstream\nreload\nenable timer\n') "$WATCHDOG_TEST_TRACE"
 [[ -x $_psiphon_watchdog_dir/watchdog && -x $_psiphon_watchdog_dir/gemini-check ]]
+grep -Fxq 'OnActiveSec=60s' "$_psiphon_watchdog_timer_dropin"
+grep -Fxq 'OnUnitInactiveSec=60s' "$_psiphon_watchdog_timer_dropin"
 
 # A binary no-op upgrade still provisions the new policy on an existing node.
-rm -- "$_psiphon_watchdog_dropin"
+rm -- "$_psiphon_watchdog_timer_dropin"
 : > "$WATCHDOG_TEST_TRACE"
 generation=2
 _psiphon_install US 1080 update
-[[ $(< "$WATCHDOG_TEST_TRACE") == reload ]]
+[[ $(< "$WATCHDOG_TEST_TRACE") == $'reload\nrestart timer' ]]
 grep -Fq 'generation 2' "$_psiphon_watchdog_dir/watchdog"
 : > "$WATCHDOG_TEST_TRACE"
 _psiphon_install US 1080 update
@@ -86,6 +93,7 @@ generation=3
 if _psiphon_install_watchdog 2>/dev/null; then exit 1; fi
 grep -Fq 'generation 2' "$_psiphon_watchdog_dir/watchdog"
 grep -Fxq "ExecStart=$_psiphon_watchdog_dir/watchdog" "$_psiphon_watchdog_dropin"
+grep -Fxq 'OnUnitInactiveSec=60s' "$_psiphon_watchdog_timer_dropin"
 printf '%s\n' 'Проверены установка, обновление без переустановки Psiphon и откат watchdog.'
 
 # shellcheck source=lib/psiphon-profile.sh

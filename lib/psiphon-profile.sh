@@ -145,13 +145,12 @@ psiphon_profile_merge() {
             ((keys - ["type", "ruleTag", "outboundTag", "network"]) | length) == 0 and
             ((.network // "tcp,udp") | test("^\\s*(tcp|udp)(\\s*,\\s*(tcp|udp))*\\s*$"));
 
-        def order_gemini($tag; $rules):
+        def order_psiphon_rules($tag; $rules):
             (map(general_direct($tag)) | index(true)) as $direct
             | if $direct == null then .
               else
                 # Move rules only earlier. Each later rule sets the insertion point for its predecessor.
-                reduce ($rules | reverse[] | select(.ruleTag == "youtube-direct" or
-                    (.ruleTag | startswith("gemini-") or startswith("google-sorry-")))) as $new
+                reduce ($rules | reverse[]) as $new
                     ({rules: ., before: $direct};
                      (.rules | map(matching($new)) | index(true)) as $at
                      | if $at <= .before then .before = $at
@@ -187,25 +186,30 @@ psiphon_profile_merge() {
           )
         | .routing.rules = reduce ($rules | reverse[]) as $new ((.routing.rules // []);
             ([.[] | select(matching($new))] | length) as $count
-            | if $count == 0 then [$new] + .
+            | if $count == 0 then
+                ((map(general_direct($dtag)) | index(true)) // 0) as $at
+                | .[:$at] + [$new] + .[$at:]
               elif $count > 1 then error("В профиле несколько правил " + $new.ruleTag + ".")
               else map(if matching($new) then
                 if .outboundTag != $new.outboundTag or ((.network // "") != ($new.network // "")) or
                    ($new.network == "udp" and (.port | tostring) != ($new.port | tostring))
                     then error("Конфликт правила " + $new.ruleTag + ".")
-                elif (($new.ruleTag | startswith("ru-")) and ($new | has("ip")) and has("domain")) or
-                     (($new.ruleTag | startswith("ru-")) and ($new | has("domain")) and has("ip")) then
+                elif (($new.ruleTag | startswith("ru-")) and
+                    ((($new | has("ip")) and .domain != null) or (($new | has("domain")) and .ip != null))) then
                     error("Конфликт назначения правила " + $new.ruleTag + ".")
-                elif ($new | has("localIP") | not) then
-                    del(.localIP) | . + ($new | {domain, ip} | with_entries(select(.value != null)))
-                elif has("localIP") then
-                    if (.localIP | type) != "array" then error("Ожидался массив localIP.")
-                    else . + ($new | {domain, ip} | with_entries(select(.value != null)))
-                        | .localIP |= reduce $new.localIP[] as $ip (.; if index($ip) then . else . + [$ip] end)
-                    end
-                else .domain = $new.domain end
+                else (if ($new.ruleTag | startswith("ru-")) then
+                        if ($new | has("ip")) then del(.domain) else del(.ip) end
+                      else . end)
+                    | . + ($new | {domain, ip} | with_entries(select(.value != null)))
+                    | if ($new | has("localIP") | not) then del(.localIP)
+                      elif has("localIP") then
+                        if (.localIP | type) != "array" then error("Ожидался массив localIP.")
+                        else .localIP |= reduce $new.localIP[] as $ip (.; if index($ip) then . else . + [$ip] end)
+                        end
+                      else . end
+                end
               else . end) end
           )
-        | .routing.rules |= order_gemini($dtag; $rules)
+        | .routing.rules |= order_psiphon_rules($dtag; $rules)
     '
 }
