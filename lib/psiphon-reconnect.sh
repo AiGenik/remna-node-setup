@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2154 # Loaded after lib/psiphon.sh.
 
-_psiphon_config_dir=/opt/vps-psiphon/config
-
 _psiphon_exit_ip() {
     local port=$1 address
     valid_port "$port" || return 1

@@ -14,6 +14,7 @@ _psiphon_upstream_watchdog=/usr/local/sbin/vps-psiphon-watchdog
 _psiphon_watchdog_dir=/usr/local/libexec/vps-psiphon
 _psiphon_watchdog_dropin=/etc/systemd/system/vps-psiphon-watchdog.service.d/55-gemini-failover.conf
 _psiphon_watchdog_lock=/run/lock/vps-psiphon-watchdog.lock
+_psiphon_config_dir=/opt/vps-psiphon/config
 _psiphon_install_paths=(
     /etc/default/vps-psiphon
     /etc/systemd/system/vps-psiphon.service
@@ -74,7 +75,7 @@ _psiphon_region() {
         case $part in
             AE|AR|AT|AU|BE|BG|BR|CA|CH|CL|CO|CZ|DE|DK|EE|ES|FI|FR|GB|GR|HK|HR|HU|ID|IE|IN|IS|IT|JP|KE|KR|LT|LV|MX|MY|NL|NO|NZ|PL|PT|RO|RS|SE|SG|SK|TW|UA|US|ZA)
                 out+=${out:+,}$part ;;
-            *) fail 'Укажите auto или коды стран из списка Psiphon (например CA или CA,NL,DE).'; return 1 ;;
+            *) fail 'Укажите auto или коды стран из списка Psiphon (например NL или NL,DE,SE).'; return 1 ;;
         esac
     done
     printf '%s\n' "$out"
@@ -184,11 +185,14 @@ _psiphon_external_endpoint() {
         _psiphon_port_bindings_ok "$port" && _psiphon_socks_ready "$port"
 }
 
-_psiphon_verify() {
-    local region=${1%%,*} port=$2 image=$3 timer=${4:-} config actual
-    systemctl is-active --quiet "$_psiphon_service" || return 1
+_psiphon_verify_timer() {
     systemctl is-enabled --quiet "$_psiphon_timer" || return 1
-    if [[ $timer != paused-timer ]]; then systemctl is-active --quiet "$_psiphon_timer" || return 1; fi
+    [[ ${1:-} == paused-timer ]] || systemctl is-active --quiet "$_psiphon_timer"
+}
+
+_psiphon_verify_endpoint() {
+    local region=${1%%,*} port=$2 image=$3 config actual
+    systemctl is-active --quiet "$_psiphon_service" || return 1
     _psiphon_port_bindings_ok "$port" || return 1
     [[ -f $_psiphon_environment && ! -L $_psiphon_environment ]] &&
         [[ $(stat -c '%u %a' -- "$_psiphon_environment") == '0 600' ]] || return 1
@@ -198,10 +202,14 @@ _psiphon_verify() {
         return 1
     actual=$(_node_docker container inspect --format '{{.State.Status}} {{.Config.Image}}' vps-psiphon) || return 1
     [[ $actual == "running $image" ]] || return 1
-    jq -e --argjson port "$port" '
-        .DisableLocalHTTPProxy == true and .LocalSocksProxyPort == $port
-    ' /opt/vps-psiphon/config/psiphon.config >/dev/null &&
+    jq -e --argjson port "$port" --arg region "$region" '
+        .DisableLocalHTTPProxy == true and .LocalSocksProxyPort == $port and .EgressRegion == $region
+    ' "$_psiphon_config_dir/psiphon.config" >/dev/null &&
         _psiphon_socks_ready "$port"
+}
+
+_psiphon_verify() {
+    _psiphon_verify_timer "${4:-}" && _psiphon_verify_endpoint "$1" "$2" "$3"
 }
 
 _psiphon_env_port() {
@@ -399,9 +407,14 @@ psiphon_check_gemini() (
     message=$(_psiphon_gemini_message "$verdict") || return 4
     if [[ $verdict == inconclusive ]]; then message+=" Код проверки $status."; fi
     if (( result == 0 )); then info "${region:-auto} · $message"; else warn "${region:-auto} · $message"; fi
-    # Setup must distinguish a remote refusal or missing reply from a local failure.
+    # The wizard can retry on another exit when Google challenges the current one.
     if [[ $report == setup-result ]]; then
-        case $verdict in refused) return 21 ;; no_reply) return 22 ;; esac
+        case $verdict in
+            refused) return 21 ;;
+            no_reply) return 22 ;;
+            captcha|page_challenge|request_challenge)
+                if [[ $mode == configure ]]; then return 23; fi ;;
+        esac
     fi
     return "$result"
 )
@@ -710,13 +723,14 @@ _psiphon_install() (
         sed -i -E \
             -e 's/^MIN_THROUGHPUT_KBPS=.*/MIN_THROUGHPUT_KBPS=0/' \
             -e "s/^DENY_REGIONS=.*/DENY_REGIONS='RU BY IR SY CU KP CN VE'/" \
-            "$_psiphon_environment"
-        if grep -Eq "^REGION_POOL=''\$" "$_psiphon_environment"; then
-            sed -i -E "s/^REGION_POOL=.*/REGION_POOL='CA NL DE SE FI GB US'/" "$_psiphon_environment"
+            "$_psiphon_environment" || return 1
+        if grep -Fxq "REGION_POOL=''" "$_psiphon_environment"; then
+            sed -i -E "s/^REGION_POOL=.*/REGION_POOL='NL DE SE FI GB US'/" "$_psiphon_environment" || return 1
         fi
-        chmod 0600 -- "$_psiphon_environment"
+        chmod 0600 -- "$_psiphon_environment" || return 1
     fi
-    _psiphon_verify "$region" "$port" "$target_image" ||
+    # Keep rotations paused until the new SOCKS5 configuration and Gemini probe are checked.
+    _psiphon_verify_endpoint "$region" "$port" "$target_image" ||
         { fail 'Не удалось подтвердить безопасную конфигурацию SOCKS5 Psiphon.'; return 1; }
     _psiphon_install_watchdog "$guard_fd" || return 1
     if [[ $mode == configure ]]; then
@@ -727,7 +741,10 @@ _psiphon_install() (
         schema: 1, upstream: "Chara-Freedom/vps-psiphon", version: $version, commit: $commit,
         image: $image, region: $region, port: $port
     }' > "$stage/marker.json" || return 1
-    systemctl enable --now "$_psiphon_timer" || return 1
+    if ! systemctl enable --now "$_psiphon_timer" || ! _psiphon_verify_timer; then
+        fail 'Не удалось запустить таймер watchdog Psiphon.'
+        return 1
+    fi
     chmod 0600 "$stage/marker.json" && mv -f -- "$stage/marker.json" "$(_psiphon_marker)" || return 1
     if [[ $mode == update ]]; then info "Установлен совместимый выпуск Psiphon $target_version."; fi
 )
@@ -736,6 +753,7 @@ psiphon_select_settings() {
     local region='' port=1080
     if psiphon_is_managed; then
         region=$(_psiphon_settings_region) || return 1
+        if [[ $region == CA ]]; then region=''; fi
         port=$(jq -r '.port' "$(_psiphon_marker)") || return 1
     elif _psiphon_existing_install; then
         PSIPHON_PORT=$(_psiphon_env_port) || return 1
@@ -749,7 +767,7 @@ psiphon_select_settings() {
     elif command -v ss >/dev/null; then
         port=$(_psiphon_default_port) || return 1
     fi
-    PSIPHON_REGION=$(wizard_input 'Регион Psiphon (auto или код страны, например CA, DE, NL)' "${region:-auto}" _psiphon_region) || return
+    PSIPHON_REGION=$(wizard_input 'Регион Psiphon (auto или код страны, например NL, DE, SE)' "${region:-auto}" _psiphon_region) || return
     # shellcheck disable=SC2034 # Read by the calling installation wizard.
     PSIPHON_PORT=$(wizard_input 'Локальный порт SOCKS5' "$port" _psiphon_input_port)
 } 9<&- # Read-only probes must not pass the operation lock to their helpers.
@@ -796,6 +814,7 @@ psiphon_setup_phase() {
         case $status in
             21) if [[ -z ${UI_INSTALL_CANCEL_FILE:-} ]]; then status=1; fi ;;
             22) if [[ -z ${UI_INSTALL_CANCEL_FILE:-} ]]; then status=2; fi ;;
+            23) if [[ -z ${UI_INSTALL_CANCEL_FILE:-} ]]; then status=3; fi ;;
             *) return "$status" ;;
         esac
         ui_install_checkpoint || return

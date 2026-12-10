@@ -688,7 +688,7 @@ show_menu() {
                 ui_restart_menu
                 return
             fi
-        elif [[ ! $result =~ ^(3|5|21|22)$ || ${command[0]} != psiphon ]]; then
+        elif [[ ! $result =~ ^(3|5|21|22|23)$ || ${command[0]} != psiphon ]]; then
             warn 'Команда завершилась с ошибкой.'
         fi
         if [[ -n ${SSH_MENU_TICKET:-} ]] && network_ssh_ticket_matches "$(pending_id)" "$SSH_MENU_TICKET"; then

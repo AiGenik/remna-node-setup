@@ -161,7 +161,7 @@ UI_CLEAR=no
     show_menu <<< $'2\n3\ny\ny\nCA\n\nq' > "$fixture/screen" 2> "$fixture/prompt"
     [[ $(< "$fixture/attempts") == $'DE\nCA' ]]
     grep -Fq 'Профиль готов' "$fixture/screen"
-    for verdict in 21 22; do
+    for verdict in 21 22 23; do
         : > "$fixture/attempts"
         show_menu <<< $'2\n3\ny\nn\n\nq' > "$fixture/screen" 2> "$fixture/prompt"
         [[ $(< "$fixture/attempts") == DE ]]

@@ -38,11 +38,12 @@ systemctl() {
         'enable --now vps-psiphon-watchdog.timer')
             [[ -x $_psiphon_watchdog_dir/watchdog && -s $_psiphon_watchdog_dropin ]] || return 1
             printf 'enable timer\n' >> "$WATCHDOG_TEST_TRACE" ;;
+        'is-active --quiet vps-psiphon-watchdog.timer'|'is-enabled --quiet vps-psiphon-watchdog.timer') : ;;
         *) printf 'Unexpected systemctl arguments %s\n' "$*" >&2; return 1 ;;
     esac
 }
 _psiphon_docker_ready() { :; }
-_psiphon_verify() { :; }
+_psiphon_verify_endpoint() { :; }
 _psiphon_existing_install() { return 1; }
 active() { printf 'no\n'; }
 enabled() { printf 'no\n'; }

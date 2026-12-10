@@ -239,6 +239,11 @@ PUBLISH_HTTP=0
 EGRESS_REGION=CA
 ENV
 [[ $(_psiphon_env_region) == CA ]]
+(
+    wizard_input() { "$3" "$2"; }
+    psiphon_select_settings
+    [[ -z $PSIPHON_REGION && $PSIPHON_PORT == 1081 ]]
+)
 rm -f -- "$fixture/install"
 jq -n --arg image "$PSIPHON_IMAGE" '{
     version:"1.2",commit:"outdated",region:"DE",port:1081,image:$image
@@ -389,7 +394,7 @@ resolved=$(_psiphon_prepare_source "$stage_v15" 2>/dev/null)
     cat > "$_psiphon_gemini_check" <<'PROBE'
 #!/bin/sh
 case "$(sed -n 's/^EGRESS_REGION=//p' "$TEST_PSIPHON_ENV")" in
-    NL|CA) echo 'ok — Gemini replies, and places this exit in the configured region' ;;
+    ''|NL|CA) echo 'ok — Gemini replies, and places this exit in the configured region' ;;
     DE) echo 'REFUSED — Gemini declines this exit (error 1060, no reply)'; exit 1 ;;
     *) echo CAPTCHA; exit 3 ;;
 esac
@@ -397,13 +402,13 @@ PROBE
     chmod +x "$_psiphon_gemini_check"
     _psiphon_prepare_source() {
         cat > "$1/install.sh" <<'INSTALLER'
-printf 'EGRESS_REGION=%s\nSOCKS_PORT=%s\n' "$2" "$4" > "$TEST_PSIPHON_ENV"
+printf "EGRESS_REGION=%s\nSOCKS_PORT=%s\nREGION_POOL=''\n" "$2" "$4" > "$TEST_PSIPHON_ENV"
 INSTALLER
         printf '1.4\t%s\t%s\n' "$mock_commit" "$PSIPHON_IMAGE"
     }
     _psiphon_docker_ready() { :; }
-    _psiphon_install_watchdog() { :; }
-    _psiphon_verify() { [[ $(_psiphon_env_region) == "$1" ]]; }
+    _psiphon_install_watchdog() { [[ ! -e $STATE_DIR/timer-active ]]; }
+    _psiphon_verify_endpoint() { [[ $(_psiphon_env_region) == "$1" ]]; }
     _psiphon_socks_ready() { [[ $1 == 1081 ]]; }
     psiphon_is_managed() { [[ -f $STATE_DIR/psiphon.json ]]; }
     _psiphon_existing_install() { return 1; }
@@ -411,7 +416,18 @@ INSTALLER
     dpkg() { command dpkg "$@"; }
     path_snapshot() { if [[ -f $2 ]]; then cp "$2" "$1/before"; fi; }
     path_restore() { if [[ -f $1/before ]]; then cp "$1/before" "$2"; else rm -f "$2"; fi; }
-    systemctl() { if [[ $1 == show ]]; then echo loaded; fi; }
+    systemctl() {
+        case $* in
+            show\ *) echo loaded ;;
+            "enable --now $_psiphon_timer") touch "$STATE_DIR/timer-active" ;;
+            "is-active --quiet $_psiphon_timer"|"is-enabled --quiet $_psiphon_timer")
+                [[ -e $STATE_DIR/timer-active ]] ;;
+            "stop $_psiphon_timer") rm -f -- "$STATE_DIR/timer-active" ;;
+        esac
+    }
+    active() {
+        if systemctl is-active --quiet "$1"; then echo yes; else echo no; fi
+    }
     _node_docker() { return 1; }
     restore_service() {
         printf 'systemctl fixture line %s\n' {1..8} >&2
@@ -425,6 +441,9 @@ INSTALLER
     grep -Fq 'Изменения установки Psiphon отменены.' "$fixture/visible"
     if grep -Fq 'восстановлен регион' "$fixture/install-failure"; then exit 1; fi
     [[ ! -e $_psiphon_environment && ! -e $STATE_DIR/psiphon.json ]]
+    rc=0
+    UI_INTERACTIVE=yes _psiphon_install GB 1081 configure setup-result >"$fixture/challenge" 2>&1 || rc=$?
+    [[ $rc == 23 && ! -e $_psiphon_environment && ! -e $STATE_DIR/psiphon.json ]]
     # Retry from the wizard immediately, with the old Google deadline still present.
     UI_INTERACTIVE=yes
     _psiphon_install NL 1081
@@ -452,6 +471,10 @@ INSTALLER
     [[ $(_psiphon_env_region) == NL && $(jq -er .region "$STATE_DIR/psiphon.json") == FI,NL ]]
     _psiphon_install CA 1081 configure setup-result
     [[ $(_psiphon_env_region) == CA && $(jq -er .region "$STATE_DIR/psiphon.json") == CA ]]
+    _psiphon_install '' 1081 configure setup-result
+    [[ -z $(_psiphon_env_region) && -z $(jq -er .region "$STATE_DIR/psiphon.json") ]]
+    grep -Fxq "REGION_POOL='NL DE SE FI GB US'" "$_psiphon_environment"
+    _psiphon_verify_timer
 )
 
 printf '%s\n' 'psiphon-smoke OK'
