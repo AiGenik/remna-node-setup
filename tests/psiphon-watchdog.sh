@@ -43,7 +43,9 @@ systemctl() {
     esac
 }
 _psiphon_docker_ready() { :; }
-_psiphon_verify_endpoint() { :; }
+_psiphon_verify_config() { :; }
+_psiphon_socks_ready() { :; }
+_psiphon_tunnel_connected() { :; }
 _psiphon_existing_install() { return 1; }
 active() { printf 'no\n'; }
 enabled() { printf 'no\n'; }

@@ -11,14 +11,11 @@ _psiphon_exit_ip() {
 }
 
 _psiphon_wait_tunnel() {
-    local region=$1 port=$2 image=$3 deadline=$((SECONDS + 45)) logs
+    local region=$1 port=$2 image=$3 deadline=$((SECONDS + 45))
     while (( SECONDS < deadline )); do
         if [[ ${4:-} != restore ]]; then ui_install_checkpoint || return; fi
         # SOCKS5 accepts local clients before Psiphon has connected to an exit.
-        if _psiphon_verify "$region" "$port" "$image" paused-timer &&
-           logs=$(_node_docker logs --tail 160 vps-psiphon 2>&1) &&
-           jq -Ren '[inputs | fromjson? | select(.noticeType == "Tunnels") | .data.count]
-               | (last // 0) > 0' <<< "$logs" >/dev/null; then
+        if _psiphon_verify "$region" "$port" "$image" paused-timer && _psiphon_tunnel_connected; then
             return 0
         fi
         sleep 1

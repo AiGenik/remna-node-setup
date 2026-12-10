@@ -178,6 +178,14 @@ UI_CLEAR=no
     show_menu <<< $'2\n3\ny\n\nq' > "$fixture/screen" 2> "$fixture/prompt"
     if grep -Fq 'Выбрать другой регион' "$fixture/prompt"; then exit 1; fi
 
+    # Confirming a retry suggests an untried region. The next failure still offers a choice.
+    : > "$fixture/attempts"
+    external=no verdict=23 PSIPHON_REGION='' PSIPHON_PORT=1081
+    psiphon_setup_phase ui_run 'Psiphon' <<< $'y\n\ny\nCA' > "$fixture/screen" 2> "$fixture/prompt"
+    [[ $(< "$fixture/attempts") == $'\nNL\nCA' ]]
+    grep -Fq 'код одной страны) → [NL]' "$fixture/prompt"
+    grep -Fq 'код одной страны) → [DE]' "$fixture/prompt"
+
     # A retry in the full wizard advances exactly one phase and retains the configured pool.
     UI_INSTALL_CANCEL_FILE=$fixture/cancel
     : > "$UI_INSTALL_CANCEL_FILE"
@@ -187,6 +195,14 @@ UI_CLEAR=no
     UI_PROGRESS_DONE=0
     psiphon_setup_phase ui_install_phase <<< $'y\nCA' > "$fixture/screen" 2> "$fixture/prompt"
     [[ $(< "$fixture/attempts") == $'DE,CA,NL\nCA,NL,DE' && $UI_PROGRESS_DONE == 1 ]]
+
+    for keys in q $'y\nq'; do
+        : > "$UI_INSTALL_CANCEL_FILE"
+        : > "$fixture/attempts"
+        PSIPHON_REGION='' UI_PROGRESS_DONE=0 result=0
+        psiphon_setup_phase ui_install_phase <<< "$keys" > "$fixture/screen" 2> "$fixture/prompt" || result=$?
+        [[ $result == 130 && $(wc -l < "$fixture/attempts") == 1 && $UI_PROGRESS_DONE == 0 ]]
+    done
 )
 
 # Menu positions and expected terminal handlers are independent of MENU_ACTIONS.

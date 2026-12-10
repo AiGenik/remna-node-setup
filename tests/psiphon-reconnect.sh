@@ -135,7 +135,7 @@ check_result 5
 [[ -e $_psiphon_config_dir/cached-server && ! -e $fixture/probe ]]
 if grep -Fq "stop $_psiphon_service" "$fixture/units"; then exit 1; fi
 
-for result in 3 4 21 22; do
+for result in 3 4 21 22 23; do
     setup
     gemini_rc=$result
     check_result "$result"

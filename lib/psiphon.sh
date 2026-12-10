@@ -15,6 +15,8 @@ _psiphon_watchdog_dir=/usr/local/libexec/vps-psiphon
 _psiphon_watchdog_dropin=/etc/systemd/system/vps-psiphon-watchdog.service.d/55-gemini-failover.conf
 _psiphon_watchdog_lock=/run/lock/vps-psiphon-watchdog.lock
 _psiphon_config_dir=/opt/vps-psiphon/config
+_psiphon_default_region_pool='NL DE SE FI GB US'
+_psiphon_exit_wait=45
 _psiphon_install_paths=(
     /etc/default/vps-psiphon
     /etc/systemd/system/vps-psiphon.service
@@ -153,6 +155,26 @@ except OSError:
 PY
 }
 
+_psiphon_tunnel_connected() {
+    local logs
+    logs=$(_node_docker logs --tail 160 vps-psiphon 2>/dev/null) || return 1
+    jq -Ren '[inputs | fromjson? | select(.noticeType == "Tunnels") | .data.count]
+        | last | type == "number" and . > 0' <<< "$logs" >/dev/null
+}
+
+_psiphon_wait_exit() {
+    local port=$1 report=$2 deadline=$((SECONDS + _psiphon_exit_wait))
+    while true; do
+        ui_install_checkpoint || return
+        if _psiphon_socks_ready "$port" && _psiphon_tunnel_connected; then return 0; fi
+        if (( SECONDS >= deadline )); then break; fi
+        sleep 1
+    done
+    warn "Туннель Psiphon не подключился за ${_psiphon_exit_wait} с."
+    if [[ $report == setup-result ]]; then return 22; fi
+    return 2
+}
+
 _psiphon_env_region() {
     local region
     [[ -f $_psiphon_environment && ! -L $_psiphon_environment ]] || return 1
@@ -190,7 +212,7 @@ _psiphon_verify_timer() {
     [[ ${1:-} == paused-timer ]] || systemctl is-active --quiet "$_psiphon_timer"
 }
 
-_psiphon_verify_endpoint() {
+_psiphon_verify_config() {
     local region=${1%%,*} port=$2 image=$3 config actual
     systemctl is-active --quiet "$_psiphon_service" || return 1
     _psiphon_port_bindings_ok "$port" || return 1
@@ -204,12 +226,11 @@ _psiphon_verify_endpoint() {
     [[ $actual == "running $image" ]] || return 1
     jq -e --argjson port "$port" --arg region "$region" '
         .DisableLocalHTTPProxy == true and .LocalSocksProxyPort == $port and .EgressRegion == $region
-    ' "$_psiphon_config_dir/psiphon.config" >/dev/null &&
-        _psiphon_socks_ready "$port"
+    ' "$_psiphon_config_dir/psiphon.config" >/dev/null
 }
 
 _psiphon_verify() {
-    _psiphon_verify_timer "${4:-}" && _psiphon_verify_endpoint "$1" "$2" "$3"
+    _psiphon_verify_timer "${4:-}" && _psiphon_verify_config "$1" "$2" "$3" && _psiphon_socks_ready "$2"
 }
 
 _psiphon_env_port() {
@@ -358,6 +379,7 @@ psiphon_check_gemini() (
     fi
     if ! _psiphon_socks_ready "$port"; then
         warn "SOCKS5 на 127.0.0.1:$port не отвечает. Сообщение Gemini не отправлено."
+        if [[ $report == setup-result ]]; then return 22; fi
         return 2
     fi
     region=$(_psiphon_env_region) || { warn 'Не удалось прочитать регион Psiphon.'; return 4; }
@@ -387,8 +409,10 @@ psiphon_check_gemini() (
         2:'inconclusive (page answered 403,'*|2:'inconclusive (StreamGenerate answered 403)'*)
             verdict=forbidden; result=1 ;;
         1:REFUSED*) verdict=refused; result=1 ;;
-        124:*|137:*|2:'inconclusive (no reply)'*|2:'inconclusive (page answered 000,'*|2:'inconclusive (page answered nothing,'*)
+        124:*|137:*|2:'inconclusive (no reply)'*|2:'inconclusive (page answered 000,'*|2:'inconclusive (page answered nothing,'*|\
+        2:'inconclusive (page answered '5[0-9][0-9],*|2:'inconclusive (StreamGenerate answered '5[0-9][0-9]')'*)
             verdict=no_reply; result=2 ;;
+        2:'inconclusive (an answer without a place'*) verdict=inconclusive; result=2 ;;
         *) verdict=inconclusive; result=4 ;;
     esac
     if (( result == 3 )); then
@@ -407,13 +431,12 @@ psiphon_check_gemini() (
     message=$(_psiphon_gemini_message "$verdict") || return 4
     if [[ $verdict == inconclusive ]]; then message+=" Код проверки $status."; fi
     if (( result == 0 )); then info "${region:-auto} · $message"; else warn "${region:-auto} · $message"; fi
-    # The wizard can retry on another exit when Google challenges the current one.
+    # Distinguish failures that may depend on the exit from local setup errors.
     if [[ $report == setup-result ]]; then
-        case $verdict in
-            refused) return 21 ;;
-            no_reply) return 22 ;;
-            captcha|page_challenge|request_challenge)
-                if [[ $mode == configure ]]; then return 23; fi ;;
+        case $result in
+            1) return 21 ;;
+            2) return 22 ;;
+            3) return 23 ;;
         esac
     fi
     return "$result"
@@ -619,6 +642,7 @@ _psiphon_finish_install() {
     local status=$1 stage=$2 touched=$3 rollback_fd restored_region
     shift 3
     if (( status != 0 )) && [[ $touched == yes ]]; then
+        trap '' INT TERM HUP
         # Keep the original failure in the four lines shown by the install UI.
         # If the log cannot be created, still perform the rollback.
         exec {rollback_fd}>"$stage/rollback.log" || exec {rollback_fd}>&2
@@ -696,12 +720,12 @@ _psiphon_install() (
         bash -n "$stage/install.sh" || return 1
         _psiphon_build_watchdog "$stage" --installer "$stage/upstream.sh" || return 1
     fi
+    exec {guard_fd}> "$_psiphon_watchdog_lock" || return 1
+    flock -w 180 "$guard_fd" || return 1
     old_active=$(active "$_psiphon_service") || return 1
     old_enabled=$(enabled "$_psiphon_service") || return 1
     old_timer_active=$(active "$_psiphon_timer") || return 1
     old_timer_enabled=$(enabled "$_psiphon_timer") || return 1
-    exec {guard_fd}> "$_psiphon_watchdog_lock" || return 1
-    flock -w 180 "$guard_fd" || return 1
     path_snapshot "$stage" "${_psiphon_install_paths[@]}" || return 1
     touched=yes
     if [[ $old_timer_active == yes ]]; then systemctl stop "$_psiphon_timer" || return 1; fi
@@ -725,16 +749,20 @@ _psiphon_install() (
             -e "s/^DENY_REGIONS=.*/DENY_REGIONS='RU BY IR SY CU KP CN VE'/" \
             "$_psiphon_environment" || return 1
         if grep -Fxq "REGION_POOL=''" "$_psiphon_environment"; then
-            sed -i -E "s/^REGION_POOL=.*/REGION_POOL='NL DE SE FI GB US'/" "$_psiphon_environment" || return 1
+            sed -i -E "s/^REGION_POOL=.*/REGION_POOL='$_psiphon_default_region_pool'/" "$_psiphon_environment" || return 1
         fi
         chmod 0600 -- "$_psiphon_environment" || return 1
     fi
     # Keep rotations paused until the new SOCKS5 configuration and Gemini probe are checked.
-    _psiphon_verify_endpoint "$region" "$port" "$target_image" ||
+    _psiphon_verify_config "$region" "$port" "$target_image" ||
         { fail 'Не удалось подтвердить безопасную конфигурацию SOCKS5 Psiphon.'; return 1; }
     _psiphon_install_watchdog "$guard_fd" || return 1
     if [[ $mode == configure ]]; then
+        _psiphon_wait_exit "$port" "${4:-}" || return
         psiphon_check_gemini "$port" configure "${4:-}" || return $?
+    elif ! _psiphon_socks_ready "$port"; then
+        fail "SOCKS5 на 127.0.0.1:$port не отвечает после обновления."
+        return 1
     fi
     jq -n --arg version "$target_version" --arg commit "$target_commit" \
         --arg image "$target_image" --arg region "$region" --argjson port "$port" '{
@@ -779,7 +807,8 @@ psiphon_apply_settings() {
         image=$(jq -er '.image' "$(_psiphon_marker)") || return 1
         if [[ $current == "$region" && $(jq -er '.port' "$(_psiphon_marker)") == "$port" &&
               $(enabled "$_psiphon_service") == yes ]] &&
-            _psiphon_verify "$region" "$port" "$image"; then
+            _psiphon_verify_timer && _psiphon_verify_config "$region" "$port" "$image"; then
+            _psiphon_wait_exit "$port" "${3:-}" || return
             psiphon_check_gemini "$port" check "${3:-}"
             return
         fi
@@ -803,7 +832,8 @@ _psiphon_region_first() {
 }
 
 psiphon_setup_phase() {
-    local status consent chosen
+    local status consent chosen attempted=' ' candidate suggested current
+    local -a candidates=()
     if [[ ${UI_INTERACTIVE:-no} != yes ]]; then
         "$@" psiphon_apply_settings "$PSIPHON_REGION" "$PSIPHON_PORT"
         return
@@ -819,9 +849,22 @@ psiphon_setup_phase() {
         esac
         ui_install_checkpoint || return
         if ! psiphon_is_managed && _psiphon_existing_install; then return "$status"; fi
-        consent=$(yes_no 'Выбрать другой регион Psiphon и проверить Gemini?' n) || return "$status"
+        consent=$(yes_no 'Выбрать другой регион Psiphon и проверить Gemini?' n) || {
+            ui_install_checkpoint || return
+            return "$status"
+        }
         [[ $consent == yes ]] || return "$status"
-        chosen=$(wizard_input 'Новый регион Psiphon (код одной страны)' '' _psiphon_new_region "${PSIPHON_REGION%%,*}") || return "$status"
+        current=${PSIPHON_REGION%%,*}
+        attempted+="$current "
+        suggested=''
+        read -r -a candidates <<< "${PSIPHON_REGION//,/ } $_psiphon_default_region_pool"
+        for candidate in "${candidates[@]}"; do
+            if [[ $attempted != *" $candidate "* ]]; then suggested=$candidate; break; fi
+        done
+        chosen=$(wizard_input 'Новый регион Psiphon (код одной страны)' "$suggested" _psiphon_new_region "$current") || {
+            ui_install_checkpoint || return
+            return "$status"
+        }
         if [[ $PSIPHON_REGION == *,* ]]; then
             PSIPHON_REGION=$(_psiphon_region_first "$chosen" "$PSIPHON_REGION") || return 1
         else
@@ -977,7 +1020,7 @@ psiphon_check_menu() (
     psiphon_check_gemini '' check setup-result || result=$?
     case $result in
         21|22) ;;
-        3) info 'Действия с выходом Psiphon доступны в [2] → [2].'; return "$result" ;;
+        3|23) info 'Действия с выходом Psiphon доступны в [2] → [2].'; return 3 ;;
         *) return "$result" ;;
     esac
     if [[ ${UI_INTERACTIVE:-no} != yes ]] || ! psiphon_is_managed; then return "$result"; fi
@@ -1025,7 +1068,7 @@ _psiphon_reconnect_menu() {
             require_no_pending || return 1
             release_run_locked psiphon_reconnect_same_region "$region" "$port"
         ) || result=$?
-        case $result in 3|5|21|22) ;; *) return "$result" ;; esac
+        case $result in 3|5|21|22|23) ;; *) return "$result" ;; esac
     fi
     consent=$(yes_no 'Выбрать другой регион Psiphon?' n) || return "$result"
     [[ $consent == yes ]] || return "$result"
