@@ -37,12 +37,12 @@ _node_docker() {
         'logs --tail')
             if [[ $tunnel_starting == yes && ! -e $fixture/no_tunnels ]]; then
                 touch "$fixture/no_tunnels"
-                echo '{"noticeType":"Tunnels","data":{"count":0}}'
+                echo '{"noticeType":"Tunnels","data":{"count":0}}' >&2
                 return 0
             fi
             touch "$fixture/tunnel_ready"
-            echo '{"noticeType":"Tunnels","data":{"count":1}}'
-            printf '{"noticeType":"ConnectedServer","data":{"serverRegion":"%s"}}\n' "$reported"
+            echo '{"noticeType":"Tunnels","data":{"count":1}}' >&2
+            printf '{"noticeType":"ConnectedServer","data":{"serverRegion":"%s"}}\n' "$reported" >&2
             ;;
         *) return 1 ;;
     esac

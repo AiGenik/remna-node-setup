@@ -157,7 +157,7 @@ PY
 
 _psiphon_tunnel_connected() {
     local logs
-    logs=$(_node_docker logs --tail 160 vps-psiphon 2>/dev/null) || return 1
+    logs=$(_node_docker logs --tail 160 vps-psiphon 2>&1) || return 1
     jq -Ren '[inputs | fromjson? | select(.noticeType == "Tunnels") | .data.count]
         | last | type == "number" and . > 0' <<< "$logs" >/dev/null
 }
@@ -410,7 +410,7 @@ psiphon_check_gemini() (
             verdict=forbidden; result=1 ;;
         1:REFUSED*) verdict=refused; result=1 ;;
         124:*|137:*|2:'inconclusive (no reply)'*|2:'inconclusive (page answered 000,'*|2:'inconclusive (page answered nothing,'*|\
-        2:'inconclusive (page answered '5[0-9][0-9],*|2:'inconclusive (StreamGenerate answered '5[0-9][0-9]')'*)
+        2:"inconclusive (page answered 5"[0-9][0-9],*|2:"inconclusive (StreamGenerate answered 5"[0-9][0-9]\)*)
             verdict=no_reply; result=2 ;;
         2:'inconclusive (an answer without a place'*) verdict=inconclusive; result=2 ;;
         *) verdict=inconclusive; result=4 ;;
