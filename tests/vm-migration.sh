@@ -33,6 +33,7 @@ jq -n --arg image "$image" --rawfile secret /root/test.secret '{
     services: {node: {
         image: $image, container_name: "remnanode", hostname: "remnanode", restart: "always",
         cap_add: ["NET_ADMIN"], network_mode: "host", volumes: ["/var/log/remnanode:/var/log/remnanode"],
+        ulimits: {nofile: {soft: 1048576, hard: 1048576}},
         environment: {NODE_PORT: "2222", SECRET_KEY: ($secret | rtrimstr("\n"))}
     }}
 }' >docker-compose.yml
@@ -68,6 +69,7 @@ new=$(docker inspect -f '{{.Id}}' remnanode)
 [[ $new != "$old" && $(docker ps --no-trunc -q) == "$new" ]]
 [[ $(docker inspect -f '{{.State.Running}} {{.HostConfig.RestartPolicy.Name}}' "$old") == 'false no' ]]
 docker inspect remnanode | jq -e --arg dir "$logs" '.[0] |
+    .HostConfig.Ulimits == [{"Name":"nofile","Soft":1048576,"Hard":1048576}] and
     .HostConfig.LogConfig.Config["max-size"] == "10m" and .HostConfig.LogConfig.Config["max-file"] == "3" and
     (.Mounts | any(.Source == $dir and .Destination == "/var/log/remnanode"))' >/dev/null
 remna-node-setup migrate-node --apply

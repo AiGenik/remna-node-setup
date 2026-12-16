@@ -122,15 +122,34 @@ def caps(values):
     return {item.removeprefix("CAP_") for item in values or []}
 
 
+def check_ulimits(service, host):
+    limits = service.get("ulimits", {})
+    runtime = host.get("Ulimits") or []
+    if not limits and not runtime:
+        return
+    require(isinstance(limits, dict) and set(limits) == {"nofile"},
+            "Поддерживается только явно заданный лимит nofile.")
+    value = limits["nofile"]
+    if type(value) is int:
+        value = {"soft": value, "hard": value}
+    require(isinstance(value, dict) and set(value) == {"soft", "hard"}
+            and all(type(n) is int for n in value.values()) and 0 < value["soft"] <= value["hard"],
+            "Проверьте значения soft и hard для nofile.")
+    require(runtime == [{"Name": "nofile", "Soft": value["soft"], "Hard": value["hard"]}],
+            "Лимиты Compose и работающей ноды различаются.")
+    print("Открытые файлы (nofile)", value["soft"], value["hard"])
+
+
 def validate_service(service, runtime, port):
     config = runtime["Config"]
     host = runtime["HostConfig"]
     allowed = {"image", "container_name", "hostname", "network_mode", "restart", "environment",
-               "volumes", "cap_add", "logging"}
+               "volumes", "cap_add", "logging", "ulimits"}
     require(not set(service) - allowed and service.get("container_name") == "remnanode"
             and service.get("network_mode") == host["NetworkMode"] == "host"
             and not host["Privileged"] and not host["AutoRemove"],
             "Нужна обычная нода remnanode в сети host без дополнительных параметров запуска.")
+    check_ulimits(service, host)
     image = service["image"]
     match = PIN.fullmatch(image)
     require(match, "Сначала закрепите в исходном Compose версию remnawave/node и digest.")
@@ -272,6 +291,7 @@ class Migration:
                     and active["Image"] == state["image"], "Имя remnanode занял другой контейнер.")
             if action == "verify":
                 require(not saved["State"]["Running"] and active["State"]["Running"]
+                        and (active["HostConfig"].get("Ulimits") or []) == (saved["HostConfig"].get("Ulimits") or [])
                         and env_map(active["Config"]["Env"]) == env_map(saved["Config"]["Env"]),
                         "Работа новой ноды не подтверждена.")
                 return

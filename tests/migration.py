@@ -106,6 +106,17 @@ class MigrationTest(unittest.TestCase):
         self.assertFalse(self.operations)
         self.assertFalse(self.job.journal.exists())
 
+    def test_rejects_ulimit_drift_before_stop(self):
+        self.old["HostConfig"]["Ulimits"] = [{"Name": "nofile", "Soft": 1024, "Hard": 1024}]
+        for limits in ({}, {"nofile": 512}, {"nofile": {"soft": 1024}}, {"nproc": 1024}):
+            self.service["ulimits"] = limits
+            with self.subTest(limits=limits), self.assertRaises(m.MigrationError):
+                self.job.prepare("3003", True)
+        self.assertFalse(self.operations)
+        self.assertFalse(self.job.journal.exists())
+        self.service["ulimits"] = {"nofile": 1024}
+        self.job.prepare("3003", False)
+
     def test_incomplete_switch_rollback(self):
         self.job.prepare("3003", True)
         self.job.transfer("switch")
@@ -119,6 +130,8 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(self.original.read_text(), "unchanged")
 
     def test_handover_and_explicit_restore(self):
+        self.service["ulimits"] = {"nofile": {"soft": 65536, "hard": 1048576}}
+        self.old["HostConfig"]["Ulimits"] = [{"Name": "nofile", "Soft": 65536, "Hard": 1048576}]
         self.job.prepare("3003", True)
         config, key, compose = self.job.files
         self.assertEqual(json.loads(config.read_bytes())["ssh_port"], 222)
@@ -130,10 +143,14 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(model["environment"]["EXTRA"], "private-$$foo")
         self.assertEqual(model["logging"]["options"], {"max-size": "10m", "max-file": "3"})
         self.assertEqual(model["volumes"], self.service["volumes"])
+        self.assertEqual(model["ulimits"], self.service["ulimits"])
         self.job.transfer("switch")
         labels = {**model["labels"], m.PREFIX + "project": self.job.project}
         self.containers["new"] = {"Image": self.old["Image"], "Name": "/remnanode", "State": {"Running": True},
-                                  "Config": {"Labels": labels, "Env": self.old["Config"]["Env"]}}
+                                  "HostConfig": {}, "Config": {"Labels": labels, "Env": self.old["Config"]["Env"]}}
+        with self.assertRaises(m.MigrationError):
+            self.job.transfer("verify")
+        self.containers["new"]["HostConfig"]["Ulimits"] = self.old["HostConfig"]["Ulimits"]
         self.job.transfer("verify")
         labels[m.TOKEN] = "foreign"
         with self.assertRaises(m.MigrationError):

@@ -35,6 +35,7 @@ systemctl() {
                 current_path="$_psiphon_watchdog_dir/watchdog"
             fi
             printf '{ path=%s ; }\n' "$current_path" ;;
+        'is-active --quiet vps-psiphon.service') return 0 ;;
         daemon-reload) printf 'reload\n' >> "$WATCHDOG_TEST_TRACE" ;;
         'enable --now vps-psiphon-watchdog.timer')
             [[ -x $_psiphon_watchdog_dir/watchdog && -s $_psiphon_watchdog_dropin &&
@@ -127,6 +128,14 @@ STATE
     sed -i -e 's/outcome=exhausted/outcome=healthy/' -e 's/retry_count=2/retry_count=0/' \
         -e 's/failure_class=.*/failure_class=none/' -e "s/last_success=.*/last_success=$now/" "$_psiphon_watchdog_state"
     psiphon_status_json | jq -e '.status == "healthy" and .application == "healthy"' >/dev/null
+    (
+        psiphon_is_managed() { return 1; }
+        _psiphon_existing_install() { return 0; }
+        _psiphon_env_port() { echo 1080; }
+        psiphon_status_json | jq -e '.managed == false and .application == "healthy" and .status == "healthy"' >/dev/null
+        foreign=yes
+        psiphon_status_json | jq -e '.application == "unknown" and .last_attempt == null' >/dev/null
+    )
     rm "$fixture/timer-active"
     psiphon_status_json | jq -e '.timer == "failed" and .status == "degraded" and .local == "healthy"' >/dev/null
 )

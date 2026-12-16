@@ -1038,11 +1038,6 @@ psiphon_status_json() {
             local_state=healthy
         fi
         if _psiphon_verify_timer; then timer=healthy; fi
-        launch=$(systemctl show -p ExecStart --value "$_psiphon_watchdog" 2>/dev/null) || launch=''
-        if [[ $launch == *"path=$_psiphon_watchdog_dir/watchdog ;"* ]]; then
-            state=$_psiphon_watchdog_state
-            started=$(_node_docker container inspect --format '{{.State.StartedAt}}' vps-psiphon 2>/dev/null) || started=''
-        fi
     elif _psiphon_existing_install; then
         port=$(_psiphon_env_port)
         region=$(_psiphon_env_region 2>/dev/null || :)
@@ -1053,6 +1048,12 @@ psiphon_status_json() {
     else
         printf 'null\n'
         return 0
+    fi
+    # External installations can also run our watchdog. Only trust its versioned report for this tunnel.
+    launch=$(systemctl show -p ExecStart --value "$_psiphon_watchdog" 2>/dev/null) || launch=''
+    if [[ $launch == *"path=$_psiphon_watchdog_dir/watchdog ;"* ]]; then
+        state=$_psiphon_watchdog_state
+        started=$(_node_docker container inspect --format '{{.State.StartedAt}}' vps-psiphon 2>/dev/null) || started=''
     fi
     python3 "$PROJECT_DIR/lib/psiphon-watchdog.py" --status "$state" "$started" "$local_state" "$timer" |
         jq -ec --argjson managed "$managed" --arg region "${region%%,*}" --argjson port "$port" \
