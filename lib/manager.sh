@@ -821,10 +821,11 @@ create_backup() {
                 read -r -a legacy_paths <<< "$LEGACY_SNAPSHOT_PATHS"
             fi
             dir=$(mktemp -d "$BACKUP_DIR/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX") || return
-            chmod 0700 "$dir" || return
-            mkdir -- "$dir/files" || return
-            path_snapshot "$dir" "${legacy_paths[@]}" || return
-            printf 'external\n' > "$dir/scopes" || return
+            if ! chmod 0700 "$dir" || ! mkdir -- "$dir/files" ||
+                ! path_snapshot "$dir" "${legacy_paths[@]}" || ! printf 'external\n' > "$dir/scopes"; then
+                rm -rf -- "$dir"
+                return 1
+            fi
             info "Архивная копия конфигов существующего сервера сохранена в $dir."
             return 0
         fi
@@ -916,11 +917,17 @@ _doctor_host_footer() {
             warn 'Синхронизация времени NTP не подтверждена (критично для REALITY). Проверьте systemd-timesyncd (time.cloudflare.com) и UDP/123.'
         fi
     fi
-    df -h -- "$STATE_DIR" "$BACKUP_DIR" || result=1
     return "$result"
 }
 
 doctor() {
+    local result=0
+    _doctor_details || result=1
+    doctor_summary || result=1
+    return "$result"
+}
+
+_doctor_details() {
     local result=0 listeners=''
     if ! load_config && ! load_host_settings; then
         if _legacy_host_detected; then
@@ -1095,7 +1102,10 @@ dispatch() (
     local action=${1-} target=${2-}
     case "$action" in
         status) [[ $# == 1 ]] || return 2; status_all; return ;;
-        doctor) [[ $# == 1 ]] || return 2; doctor; return ;;
+        doctor)
+            if [[ $# == 2 && $target == --large ]]; then doctor_large; return; fi
+            if [[ $# == 2 && $target == --json ]]; then doctor_json; return; fi
+            [[ $# == 1 ]] || return 2; doctor; return ;;
         audit) [[ $# == 1 ]] || return 2; audit_live; return ;;
         versions) [[ $# == 1 ]] || return 2; show_versions; return ;;
         dns) [[ $# -le 2 ]] || return 2; check_dns "$target"; return ;;
@@ -1135,6 +1145,11 @@ dispatch_locked() {
     esac
     require_no_pending || return
     case "$action" in
+        firewall) [[ $# == 2 && $target == apply ]] || return 2; security_firewall_change apply ;;
+        migrate-node)
+            [[ $# == 2 && ( $target == --apply || $target == --rollback ) ]] || return 2
+            node_migrate "$target"
+            ;;
         install)
             [[ $# == 1 || ( $# == 2 && $target == node-only ) ]] || return 2
             install_wizard "$target"

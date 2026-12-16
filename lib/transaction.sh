@@ -21,6 +21,7 @@ NETWORK_RESTORE_LIMIT=90
 path_snapshot() {
     local dir=$1 path
     shift
+    storage_guard backup "$dir" "$@" || return 1
     for path in "$@"; do
         if [[ -e $path || -L $path ]]; then
             mkdir -p -- "$dir/files${path%/*}" || return
@@ -550,6 +551,9 @@ confirm_network() {
     if [[ $applied_boot == "$boot" ]] && (( transport <= applied_time )); then
         fail 'Этот SSH-сеанс открыт до применения правил. Создайте новое соединение без ControlMaster.'
         return 1
+    fi
+    if [[ -f $BACKUP_DIR/$id/firewall-check ]]; then
+        security_firewall_confirm "$BACKUP_DIR/$id/firewall-check" || return
     fi
     disarm_rollback || return
     info 'Сетевые настройки подтверждены.'

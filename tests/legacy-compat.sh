@@ -43,6 +43,7 @@ source "$PROJECT_DIR/lib/port-preflight.sh"
 source "$PROJECT_DIR/lib/transaction.sh"
 # shellcheck source=lib/manager.sh
 source "$PROJECT_DIR/lib/manager.sh"
+doctor_summary() { :; }
 
 # Loading an older file clears the selection. Saving unrelated settings keeps an explicit pin.
 (
@@ -195,6 +196,7 @@ _selfsteal_verify_https() { [[ ${1:-} == node.example.com ]]; }
 _selfsteal_validate_domain() { [[ ${NODE_DOMAIN:-} == node.example.com ]]; }
 _selfsteal_external_renewal_active() { return 0; }
 traffic_guard_firewall_active() { return 0; }
+security_firewall_report() { echo 'UFW · 192.0.2.10'; }
 _traffic_guard_external_version() { printf '0.0.5\n'; }
 systemctl() {
     case "$*" in
@@ -299,6 +301,7 @@ next_image="sha256:$(printf 'b%.0s' {1..64})"
 legacy_dir="$fixture/legacy-node"
 printf '%s\n' "$manual_image" > "$fixture/live-image"
 : > "$fixture/calls"
+storage_guard() { [[ $1 == image ]]; }
 node_prepare_docker() { :; }
 _node_trusted_project_path() { [[ $1 == "$legacy_dir" || $1 == "$legacy_dir/docker-compose.yml" ]]; }
 _node_external_wait() { [[ $(< "$fixture/live-image") == "$1" && ${reject_image:-} != "$1" ]]; }

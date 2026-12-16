@@ -15,6 +15,7 @@ _psiphon_watchdog_dir=/usr/local/libexec/vps-psiphon
 _psiphon_watchdog_dropin=/etc/systemd/system/vps-psiphon-watchdog.service.d/55-gemini-failover.conf
 _psiphon_watchdog_timer_dropin=/etc/systemd/system/vps-psiphon-watchdog.timer.d/55-gemini-failover.conf
 _psiphon_watchdog_lock=/run/lock/vps-psiphon-watchdog.lock
+_psiphon_watchdog_state=/var/lib/vps-psiphon-watchdog.state
 _psiphon_config_dir=/opt/vps-psiphon/config
 _psiphon_default_region_pool='NL DE SE FI GB US'
 _psiphon_exit_wait=45
@@ -758,6 +759,7 @@ _psiphon_install() (
         bash -n "$stage/install.sh" || return 1
         _psiphon_build_watchdog "$stage" --installer "$stage/upstream.sh" || return 1
     fi
+    storage_guard image || return 1
     exec {guard_fd}> "$_psiphon_watchdog_lock" || return 1
     flock -w 180 "$guard_fd" || return 1
     old_active=$(active "$_psiphon_service") || return 1
@@ -1023,71 +1025,102 @@ psiphon_update_action() {
     info 'Psiphon не установлен.'
 }
 
-psiphon_status() {
-    local marker region port image logs count
-    if ! psiphon_is_managed; then
-        if _psiphon_existing_install; then
-            local ext_port ext_region='' ext_ver='' bind='' bulk=''
-            ext_port=$(_psiphon_env_port)
-            ext_region=$(_psiphon_env_region 2>/dev/null || :)
-            ext_ver=$(_psiphon_env_version 2>/dev/null || :)
-            if [[ -f $_psiphon_environment && ! -L $_psiphon_environment ]]; then
-                bind=$(awk -F= '/^BIND=/{print $2; exit}' "$_psiphon_environment" 2>/dev/null || :)
-                bulk=$(awk -F= '/^BULK_TEST_MB=/{print $2; exit}' "$_psiphon_environment" 2>/dev/null || :)
-            fi
-            _psiphon_gemini_history "$ext_region" "$ext_port"
-            if systemctl is-active --quiet "$_psiphon_service" 2>/dev/null && _psiphon_socks_ready "$ext_port"; then
-                logs=$(_node_docker logs --tail 150 vps-psiphon 2>&1) || logs=
-                count=$(jq -Rnr '[inputs | fromjson? | select(.noticeType == "Tunnels") | .data.count] | last // 0' <<< "$logs" 2>/dev/null) ||
-                    count=0
-                if [[ $count =~ ^[1-9][0-9]*$ ]]; then
-                    info "Psiphon (внешний${ext_ver:+, $ext_ver}) работает · SOCKS5 ${bind:-127.0.0.1}:$ext_port · регион ${ext_region:-auto}."
-                else
-                    info "Psiphon (внешний${ext_ver:+, $ext_ver}) запущен · SOCKS5 ${bind:-127.0.0.1}:$ext_port · регион ${ext_region:-auto}."
-                fi
-                if [[ -n $bind && $bind != 127.0.0.1 ]]; then
-                    warn "Psiphon слушает на $bind вместо 127.0.0.1 — проверьте безопасность порта $ext_port."
-                fi
-                if [[ $bulk =~ ^[1-9][0-9]*$ ]]; then
-                    warn "У Psiphon включён BULK_TEST_MB=$bulk (фоновый расход трафика)."
-                fi
-                if systemctl is-active --quiet "$_psiphon_timer" 2>/dev/null; then
-                    info 'Автосмена Psiphon (watchdog) · активна.'
-                else
-                    warn "Таймер $_psiphon_timer неактивен."
-                fi
-                return 0
-            fi
-            warn "Psiphon (внешний${ext_ver:+, $ext_ver}): сервис или SOCKS5 127.0.0.1:$ext_port недоступен."
-            return 1
-        else
-            info 'Psiphon не установлен.'
-            if [[ -f $STATE_DIR/gemini-history.json ]]; then _psiphon_gemini_history '' ''; fi
+# Local observations only. An upstream watchdog may use a different file format.
+psiphon_status_json() {
+    local managed=false marker region port image local_state=failed timer=failed launch state='' started=''
+    if psiphon_is_managed; then
+        managed=true
+        marker=$(_psiphon_marker) || return 1
+        region=$(_psiphon_env_region 2>/dev/null) || region=$(jq -er '.region' "$marker") || return 1
+        port=$(jq -er '.port' "$marker") || return 1
+        image=$(jq -er '.image' "$marker") || return 1
+        if _psiphon_verify_config "$region" "$port" "$image" && _psiphon_socks_ready "$port"; then
+            local_state=healthy
         fi
+        if _psiphon_verify_timer; then timer=healthy; fi
+        launch=$(systemctl show -p ExecStart --value "$_psiphon_watchdog" 2>/dev/null) || launch=''
+        if [[ $launch == *"path=$_psiphon_watchdog_dir/watchdog ;"* ]]; then
+            state=$_psiphon_watchdog_state
+            started=$(_node_docker container inspect --format '{{.State.StartedAt}}' vps-psiphon 2>/dev/null) || started=''
+        fi
+    elif _psiphon_existing_install; then
+        port=$(_psiphon_env_port)
+        region=$(_psiphon_env_region 2>/dev/null || :)
+        if systemctl is-active --quiet "$_psiphon_service" 2>/dev/null && _psiphon_socks_ready "$port"; then
+            local_state=healthy
+        fi
+        if systemctl is-active --quiet "$_psiphon_timer" 2>/dev/null; then timer=healthy; fi
+    else
+        printf 'null\n'
         return 0
     fi
-    marker=$(_psiphon_marker) || return 1
-    region=$(_psiphon_env_region 2>/dev/null) || region=$(jq -r '.region' "$marker") || return 1
-    port=$(jq -r '.port' "$marker") || return 1
-    image=$(jq -r '.image' "$marker") || return 1
-    _psiphon_gemini_history "${region%%,*}" "$port"
-    if ! _psiphon_verify "$region" "$port" "$image"; then
-        warn "Psiphon остановлен или конфигурация 127.0.0.1:$port требует проверки."
-        return 1
+    python3 "$PROJECT_DIR/lib/psiphon-watchdog.py" --status "$state" "$started" "$local_state" "$timer" |
+        jq -ec --argjson managed "$managed" --arg region "${region%%,*}" --argjson port "$port" \
+            '. + {managed: $managed, region: $region, port: $port}'
+}
+
+psiphon_status() {
+    local report row region port label=Psiphon bind=127.0.0.1 ext_ver bulk
+    local managed local_state timer application reason attempt success failure retries exhausted stale
+    report=$(psiphon_status_json) || return 1
+    if [[ $report == null ]]; then
+        info 'Psiphon не установлен.'
+        if [[ -f $STATE_DIR/gemini-history.json ]]; then _psiphon_gemini_history '' ''; fi
+        return 0
     fi
-    logs=$(_node_docker logs --tail 150 vps-psiphon 2>&1) || logs=
-    count=$(jq -Rnr '[inputs | fromjson? | select(.noticeType == "Tunnels") | .data.count] | last // 0' <<< "$logs") ||
-        count=0
-    if [[ $count =~ ^[1-9][0-9]*$ ]]; then
-        info "Psiphon работает · SOCKS5 127.0.0.1:$port · регион ${region:-auto}."
+    row=$(jq -er '
+        def stamp: if . then todateiso8601 else "—" end;
+        [.managed, (if .region == "" then "auto" else .region end), .port, .local, .timer, .application,
+         (.reason // "ok"), (.last_attempt | stamp), (.last_success | stamp), (.failure_class // "—"),
+         (.retries // "—"), (.exhausted // false), (.stale // false)] | @tsv
+    ' <<< "$report") || return 1
+    IFS=$'\t' read -r managed region port local_state timer application reason attempt success failure retries exhausted stale <<< "$row"
+    if [[ $managed == true ]]; then
+        label='Локальная служба Psiphon'
     else
-        info "Psiphon запущен · SOCKS5 127.0.0.1:$port · туннель ещё не подтверждён."
+        ext_ver=$(_psiphon_env_version 2>/dev/null || :)
+        label+=" (внешний${ext_ver:+, $ext_ver})"
+        if [[ -f $_psiphon_environment && ! -L $_psiphon_environment ]]; then
+            bind=$(awk -F= '/^BIND=/{print $2; exit}' "$_psiphon_environment" 2>/dev/null || :)
+            bulk=$(awk -F= '/^BULK_TEST_MB=/{print $2; exit}' "$_psiphon_environment" 2>/dev/null || :)
+            if [[ -n $bind && $bind != 127.0.0.1 ]]; then
+                warn "Psiphon слушает на $bind вместо 127.0.0.1 — проверьте безопасность порта $port."
+            fi
+            if [[ $bulk =~ ^[1-9][0-9]*$ ]]; then
+                warn "У Psiphon включён BULK_TEST_MB=$bulk (фоновый расход трафика)."
+            fi
+        fi
     fi
-    if systemctl is-active --quiet "$_psiphon_timer" 2>/dev/null; then
-        info 'Автосмена IP Psiphon (watchdog) · активна.'
+    if [[ $local_state != healthy ]]; then
+        warn "$label · проверьте службу, конфигурацию и SOCKS5 127.0.0.1:$port."
+    elif _psiphon_tunnel_connected; then
+        info "$label работает · SOCKS5 ${bind:-127.0.0.1}:$port · регион $region."
     else
-        warn "Таймер $_psiphon_timer неактивен. Автосмена IP выключена."
+        info "$label запущен · SOCKS5 ${bind:-127.0.0.1}:$port · регион $region · туннель ещё не подтверждён."
     fi
+    if [[ $timer == healthy ]]; then
+        info 'Таймер watchdog Psiphon активен.'
+    else
+        warn "Таймер $_psiphon_timer неактивен или выключен из автозагрузки."
+    fi
+    if [[ $attempt != '—' ]]; then
+        info "Watchdog · последняя проверка $attempt · успех $success · попыток смены IP $retries/2 · класс сбоя $failure."
+    fi
+    if [[ $stale == true ]]; then
+        warn 'Watchdog · результат устарел, выход через Psiphon не подтверждён.'
+    elif [[ $exhausted == true ]]; then
+        warn 'Выход Psiphon неисправен. Попытки исчерпаны. Проверка восстановления каждые 15 минут.'
+    elif [[ $application == healthy ]]; then
+        info 'Watchdog · ответ Gemini через Psiphon подтверждён.'
+    elif [[ $application == failed ]]; then
+        warn 'Watchdog · проверка выхода Psiphon не пройдена.'
+    elif [[ $reason == retrying ]]; then
+        warn 'Watchdog · после смены IP ожидается проверка Gemini.'
+    else
+        info 'Watchdog · нет данных о доступности Gemini через текущий выход.'
+    fi
+    _psiphon_gemini_history "$region" "$port"
+    jq -e '.status == "healthy" or .status == "unknown"' <<< "$report" >/dev/null
 }
 
 _psiphon_new_region() {

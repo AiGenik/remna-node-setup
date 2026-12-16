@@ -10,6 +10,8 @@ shellcheck -x "${shell_files[@]}"
 ./tests/selfsteal-settings.sh
 ./tests/standalone-settings.sh
 ./tests/legacy-compat.sh
+python3 -B tests/firewall.py
+python3 -B tests/migration.py
 bash tests/ssh-launcher.sh </dev/null
 bash tests/apt-packages.sh
 bash tests/vpn-port-migration.sh

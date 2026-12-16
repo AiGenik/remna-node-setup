@@ -6,6 +6,8 @@ on:
 permissions:
   contents: read
 jobs:
+  vm:
+    uses: ./.github/workflows/vm.yml
   check:
     strategy:
       fail-fast: false

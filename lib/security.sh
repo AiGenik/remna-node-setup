@@ -49,8 +49,61 @@ security_ufw_set_boot() {
 
 _security_ufw_conf_enabled() {
     local conf=${UFW_CONF_FILE:-/etc/ufw/ufw.conf}
-    [[ -f $conf ]] || return 0
+    [[ -f $conf ]] || return 1
     grep -Eq '^[[:space:]]*ENABLED=yes([[:space:]]|$)' "$conf"
+}
+
+security_firewall_report() {
+    local port=${NODE_PORT:-${_NODE_EXT_PORT:-}} peers=${PANEL_IPS:-} managed=no
+    if [[ -n $peers && ${ENABLE_SECURITY:-no} == yes ]]; then managed=yes; fi
+    if [[ -n $port && -z $peers ]]; then
+        peers=$(security_ufw_panel_ips_for_port "$port" 2>/dev/null || :)
+    fi
+    python3 "$PROJECT_DIR/lib/firewall.py" "${1:-report}" "${UFW_CONF_FILE:-/etc/ufw/ufw.conf}" \
+        "$port" "$peers" "${SSH_PORT:-}" "${VPN_PORTS:-}" "$managed"
+}
+
+_security_firewall_settings() {
+    if [[ -e $CONFIG_DIR/node.json ]]; then
+        load_config || return
+    elif [[ -e $CONFIG_DIR/host.json ]]; then
+        load_host_settings || return
+    fi
+    if [[ -z ${NODE_PORT:-} ]] && _node_external_inspect; then NODE_PORT=${_NODE_EXT_PORT:-}; fi
+    if [[ -n ${NODE_PORT:-} && -z ${PANEL_IPS:-} ]]; then
+        PANEL_IPS=$(security_ufw_panel_ips_for_port "$NODE_PORT" 2>/dev/null || :)
+    fi
+}
+
+_security_firewall_apply() {
+    local snapshot
+    snapshot=$(pending_id) || return
+    valid_snapshot_id "$snapshot" || return 1
+    python3 "$PROJECT_DIR/lib/firewall.py" apply "$BACKUP_DIR/$snapshot/files/etc/ufw/after.rules" || return
+    systemctl start ufw.service || return
+    security_firewall_report report || return
+    python3 "$PROJECT_DIR/lib/firewall.py" record "${NODE_PORT:-}" "${PANEL_IPS:-}" > "$BACKUP_DIR/$snapshot/firewall-check" || return
+    if [[ -n ${NODE_PORT:-} && -n ${PANEL_IPS:-} ]]; then
+        info "Перед confirm откройте с панели новое TCP-соединение на порт $NODE_PORT и держите его открытым."
+    fi
+}
+
+security_firewall_change() {
+    local action=$1 result=0
+    [[ $action == plan || $action == apply ]] || return 2
+    python3 "$PROJECT_DIR/lib/firewall.py" plan || result=$?
+    if (( result == 3 )); then return 0; fi
+    if (( result != 0 )); then return "$result"; fi
+    if [[ $action == plan ]]; then return 0; fi
+    _security_firewall_settings || return
+    security_ufw_active || { fail 'Для изменения нужен работающий UFW.'; return 1; }
+    run_change network _security_firewall_apply
+}
+
+security_firewall_confirm() {
+    _security_firewall_settings || return
+    security_firewall_report report || return
+    python3 "$PROJECT_DIR/lib/firewall.py" confirm "$1"
 }
 
 security_ufw_boot_verified() {
@@ -60,10 +113,14 @@ security_ufw_boot_verified() {
         warn "UFW не восстановит правила штатно после запуска · $state. Откройте «Восстановить автозапуск защиты»."
         return 1
     fi
-    if ! _security_ufw_conf_enabled; then
+    if [[ ! -r ${UFW_CONF_FILE:-/etc/ufw/ufw.conf} ]]; then
+        warn 'Нет данных об автозапуске из /etc/ufw/ufw.conf.'
+        return 1
+    elif ! _security_ufw_conf_enabled; then
         warn 'В /etc/ufw/ufw.conf отключён автозапуск (ENABLED=no). Откройте «Восстановить автозапуск защиты».'
         return 1
     fi
+    security_firewall_report report
 }
 
 security_ensure_ntp() {
@@ -90,6 +147,7 @@ security_ensure_ntp() {
 
 security_repair_boot() {
     local unit
+    _security_firewall_settings || return
     security_ufw_set_boot enabled || return
     if ! _security_ufw_conf_enabled; then
         ufw --force enable >/dev/null || return
@@ -103,6 +161,8 @@ security_repair_boot() {
     if fail2ban-client status sshd >/dev/null 2>&1; then
         systemctl enable fail2ban.service || return
     fi
+    systemctl start ufw.service || return
+    security_ufw_boot_verified || { fail 'Проверка восстановленной защиты UFW не пройдена.'; return 1; }
     security_ensure_ntp || :
     info 'Автозапуск защиты восстановлен.'
 }

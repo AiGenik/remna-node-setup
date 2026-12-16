@@ -1,0 +1,15 @@
+# Managed by remna-node-setup
+[Unit]
+Description=Remna Node Setup local boot diagnostics
+After=network.target ufw.service
+ConditionPathExists=/opt/remna-node-setup/current/lib/boot-check.sh
+
+[Service]
+Type=oneshot
+UMask=0077
+TimeoutStartSec=150
+ExecStart=/bin/bash /opt/remna-node-setup/current/lib/boot-check.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

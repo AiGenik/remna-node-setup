@@ -48,6 +48,7 @@ systemctl() {
     esac
 }
 _psiphon_docker_ready() { :; }
+storage_guard() { [[ $1 == backup || $1 == image && ${disk_full:-no} == no ]]; }
 _psiphon_verify_config() { :; }
 _psiphon_socks_ready() { :; }
 _psiphon_tunnel_connected() { :; }
@@ -70,6 +71,8 @@ INSTALL
     printf '1.3.1\t0123456789012345678901234567890123456789\t%s\n' "$PSIPHON_IMAGE"
 }
 
+if disk_full=yes _psiphon_install US 1080 configure; then exit 1; fi
+[[ ! -s $WATCHDOG_TEST_TRACE && ! -e $fixture/psiphon.json ]]
 _psiphon_install US 1080 configure
 diff -u <(printf 'install upstream\nreload\nenable timer\n') "$WATCHDOG_TEST_TRACE"
 [[ -x $_psiphon_watchdog_dir/watchdog && -x $_psiphon_watchdog_dir/gemini-check ]]
@@ -95,6 +98,38 @@ grep -Fq 'generation 2' "$_psiphon_watchdog_dir/watchdog"
 grep -Fxq "ExecStart=$_psiphon_watchdog_dir/watchdog" "$_psiphon_watchdog_dropin"
 grep -Fxq 'OnUnitInactiveSec=60s' "$_psiphon_watchdog_timer_dropin"
 printf '%s\n' 'Проверены установка, обновление без переустановки Psiphon и откат watchdog.'
+
+(
+    _psiphon_watchdog_state="$fixture/watchdog.state"
+    _node_docker() {
+        [[ $* == 'container inspect --format {{.State.StartedAt}} vps-psiphon' ]] || return 1
+        printf 'start-1\n'
+    }
+    now=$(date +%s)
+    cat > "$_psiphon_watchdog_state" <<STATE
+report_version=1
+tunnel=start-1
+last_attempt=$now
+last_success=$((now - 700))
+outcome=exhausted
+failure_class=gemini-refused
+retry_count=2
+STATE
+    foreign=yes
+    psiphon_status_json | jq -e '.application == "unknown" and .retries == null' >/dev/null
+    foreign=no
+    psiphon_status_json | jq -e '
+        .local == "healthy" and .application == "failed" and .timer == "healthy" and
+        .status == "failed" and .reason == "retries_exhausted" and .retries == 2
+    ' >/dev/null
+    if psiphon_status > "$fixture/status" 2>&1; then exit 1; fi
+    grep -Fq 'Попытки исчерпаны' "$fixture/status"
+    sed -i -e 's/outcome=exhausted/outcome=healthy/' -e 's/retry_count=2/retry_count=0/' \
+        -e 's/failure_class=.*/failure_class=none/' -e "s/last_success=.*/last_success=$now/" "$_psiphon_watchdog_state"
+    psiphon_status_json | jq -e '.status == "healthy" and .application == "healthy"' >/dev/null
+    rm "$fixture/timer-active"
+    psiphon_status_json | jq -e '.timer == "failed" and .status == "degraded" and .local == "healthy"' >/dev/null
+)
 
 # shellcheck source=lib/psiphon-profile.sh
 source "$PROJECT_DIR/lib/psiphon-profile.sh"

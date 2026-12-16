@@ -471,3 +471,7 @@ save_secret() {
     fi
     unset NEW_NODE_SECRET
 }
+
+storage_guard() {
+    python3 -B "$PROJECT_DIR/lib/storage.py" "${CONFIG_DIR:-/etc/remna-node-setup}" "$@"
+}

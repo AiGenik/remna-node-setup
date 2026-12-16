@@ -93,6 +93,7 @@ systemctl() {
         'is-enabled ufw.service') printf '%s\n' "$MOCK_UFW_BOOT" ;;
         'unmask ufw.service') MOCK_UFW_BOOT=disabled ;;
         'enable ufw.service') MOCK_UFW_BOOT=enabled ;;
+        'start ufw.service') return 0 ;;
         'disable ufw.service') MOCK_UFW_BOOT=disabled ;;
         'mask ufw.service') MOCK_UFW_BOOT=masked ;;
         'restart antiscan-move-rules.service') MOCK_TRAFFIC_GUARD=yes ;;
@@ -229,6 +230,10 @@ fail2ban-client() { return 1; }
 rm -rf -- "$STATE_DIR/traffic-guard"
 : > "$log"
 MOCK_UFW_BOOT=masked
+_security_firewall_settings() { :; }
+security_firewall_report() { return 1; }
+if security_repair_boot >/dev/null 2>&1; then exit 1; fi
+security_firewall_report() { return 0; }
 security_repair_boot >/dev/null
 [[ $MOCK_UFW_BOOT == enabled ]]
 grep -Fqx 'ENABLED=yes' "$UFW_CONF_FILE"

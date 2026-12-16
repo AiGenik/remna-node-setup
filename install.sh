@@ -353,6 +353,30 @@ release_set_link() (
     mv -Tf -- "$temporary/link" "$link"
 )
 
+release_doctor_unit() {
+    local unit=remna-node-setup-doctor.service file source
+    [[ $RELEASE_ROOT == /opt/remna-node-setup ]] || return 0
+    file=/etc/systemd/system/$unit
+    source=$RELEASE_ROOT/current/lib/$unit
+    if [[ -e $file || -L $file ]]; then
+        if [[ -L $file || ! -f $file ]] || ! grep -Fxq '# Managed by remna-node-setup' "$file"; then
+            release_error "Сторонняя служба $file оставлена без изменений."
+            return 1
+        fi
+    fi
+    if [[ ! -f $source ]]; then
+        # Older releases do not support doctor --json.
+        if [[ -f $file ]]; then
+            systemctl disable "$unit" && rm -f -- "$file" && systemctl daemon-reload || return 1
+        fi
+        return 0
+    fi
+    if ! cmp -s -- "$source" "$file"; then
+        install -m 0644 -- "$source" "$file" && systemctl daemon-reload || return 1
+    fi
+    systemctl is-enabled --quiet "$unit" || systemctl enable "$unit"
+}
+
 release_switch() {
     local selected=$1 current="$RELEASE_ROOT/current" previous="$RELEASE_ROOT/previous"
     local current_target previous_target next_previous command_created=no
@@ -377,9 +401,9 @@ release_switch() {
         if [[ ${2-} == repair ]]; then next_previous=$previous_target; fi
         if ! release_set_link "$previous" "$next_previous" ||
             ! release_set_link "$current" "$selected" ||
-            ! "$RELEASE_COMMAND" --self-test >&2; then
+            ! "$RELEASE_COMMAND" --self-test >&2 || ! release_doctor_unit; then
             release_set_link "$current" "$current_target" &&
-                release_set_link "$previous" "$previous_target" ||
+                release_set_link "$previous" "$previous_target" && release_doctor_unit ||
                 printf 'Не удалось восстановить ссылки релиза в %s.\n' "$RELEASE_ROOT" >&2
             if [[ "$command_created" == yes ]]; then
                 rm -f -- "$RELEASE_COMMAND"
@@ -388,7 +412,7 @@ release_switch() {
             return 1
         fi
     else
-        "$RELEASE_COMMAND" --self-test >&2 || return 1
+        "$RELEASE_COMMAND" --self-test >&2 && release_doctor_unit || return 1
     fi
 }
 

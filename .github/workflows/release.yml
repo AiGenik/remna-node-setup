@@ -6,6 +6,8 @@ on:
 permissions:
   contents: read
 jobs:
+  vm:
+    uses: ./.github/workflows/vm.yml
   check:
     strategy:
       fail-fast: false
@@ -47,7 +49,7 @@ jobs:
       - name: Check Windows PowerShell client launcher
         run: python tests/windows-launcher.py
   publish:
-    needs: [check, macos-check, windows-check]
+    needs: [check, vm, macos-check, windows-check]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

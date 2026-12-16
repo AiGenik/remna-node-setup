@@ -214,6 +214,7 @@ jq '.services.remnanode.volumes = ["node-data:/var/log/remna"] |
     "$NODE_DIR/compose.yaml" > "$fixture/custom.json"
 mv -- "$fixture/custom.json" "$NODE_DIR/compose.yaml"
 node_preflight() { return 0; }
+storage_guard() { [[ $1 == image ]]; }
 node_prepare_docker() { return 0; }
 _node_wait_ready() { return 0; }
 _node_compose() { return 0; }

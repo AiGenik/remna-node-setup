@@ -366,6 +366,7 @@ node_release_image() {
 _node_ensure_image_cached() {
     local image=$1
     if ! _node_docker image inspect "$image" >/dev/null 2>&1; then
+        storage_guard image || return 1
         _node_docker pull "$image" || return 1
     fi
 }
@@ -733,6 +734,7 @@ node_external_update() (
     local port
     IFS=$'\t' read -r service image port <<< "$model"
     valid_port "$port" || { fail 'Некорректный NODE_PORT в Compose.'; return 1; }
+    storage_guard image || return 1
     _node_docker "${compose[@]}" pull "$service" || return
     target=$(_node_docker image inspect --format '{{.Id}}' "$image") || return
     [[ $target =~ ^sha256:[0-9a-f]{64}$ ]] || return 1

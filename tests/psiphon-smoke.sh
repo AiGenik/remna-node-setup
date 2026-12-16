@@ -11,6 +11,7 @@ fixture=$(mktemp -d)
 trap 'rm -rf -- "$fixture"' EXIT
 STATE_DIR=$fixture
 _psiphon_environment="$fixture/vps-psiphon"
+storage_guard() { [[ $1 == image || $1 == backup ]]; }
 
 [[ $(_psiphon_region auto) == "" && $(_psiphon_region de) == DE && $(_psiphon_region 'ca, nl, de') == 'CA,NL,DE' ]]
 if _psiphon_region 'DE; echo x' 2>/dev/null; then exit 1; fi
@@ -262,6 +263,7 @@ jq -n --arg image "$PSIPHON_IMAGE" '{
 psiphon_update
 [[ $(< "$fixture/install") == 'CA 1081' ]]
 _node_docker() { printf '{"noticeType":"Tunnels","data":{"count":1}}\n'; }
+_psiphon_socks_ready() { [[ $1 == 1081 ]]; }
 [[ $(psiphon_status 2>&1) == *'регион CA.'* ]]
 printf 'EGRESS_REGION=bad\n' > "$_psiphon_environment"
 if _psiphon_env_region 2>/dev/null; then exit 1; fi

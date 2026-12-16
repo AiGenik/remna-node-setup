@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Extend the vps-psiphon watchdog and reuse its Gemini probe adapter."""
 
+import json
 import re
 import runpy
 import sys
+import time
 from pathlib import Path
 
 
@@ -17,6 +19,22 @@ POLICY_END = '# Recorded against the tunnel this check judged:'
 TRIGGERS = '# Rotation triggers, in order of how certain they are:'
 OLD_PROBE = '#   6. Gemini refuses'
 POOL = '# With a pool (TUNNEL_POOL_SIZE'
+
+BEFORE_PROBE = r'''
+if [ "$tunnel" != "$started" ]; then
+  fails=0
+  gemini_blocks=0
+  outcome=unknown
+  failure_class=none
+  last_attempt=0
+fi
+# Skip the upstream connectivity and throughput requests too. The systemd
+# timer continues ticking so a manually replaced tunnel is checked promptly.
+now=$(date +%s) || exit 1
+if [[ $outcome == exhausted ]] && (( now >= last_attempt && now - last_attempt < 900 )); then
+  exit 0
+fi
+'''
 
 POLICY = r'''
 GEMINI_GATE=/var/lib/remna-node-setup/gemini-check.lock
@@ -46,7 +64,6 @@ probe_gemini() (
 block=''; block_threshold=2; gem_rc=125
 if [ "$alive" = 1 ] && [ "$decisive" = 0 ]; then
   gem="$(probe_gemini)"; gem_rc=$?
-  if [ "$gem_rc" != 125 ]; then log "gemini: ${gem:-probe exited with status $gem_rc}"; fi
   case "$gem_rc:$gem" in
     1:REFUSED*) block=gemini-refused; block_threshold=1 ;;
     3:CAPTCHA*) block=google-captcha; block_threshold=1 ;;
@@ -54,7 +71,8 @@ if [ "$alive" = 1 ] && [ "$decisive" = 0 ]; then
       block=gemini-http-403; block_threshold=1 ;;
     2:'inconclusive (page sent to /sorry without browser fingerprint)'*|2:'inconclusive (StreamGenerate sent to /sorry)'*)
       block=gemini-sorry ;;
-    124:*|137:*|2:'inconclusive (no reply)'*|2:'inconclusive (page answered 000,'*|2:'inconclusive (page answered nothing,'*)
+    124:*|137:*|2:'inconclusive (no reply)'*|2:'inconclusive (page answered 000,'*|2:'inconclusive (page answered nothing,'*|\
+    2:"inconclusive (page answered 5"[0-9][0-9],*|2:"inconclusive (StreamGenerate answered 5"[0-9][0-9]\)*)
       block=gemini-no-reply ;;
   esac
 fi
@@ -65,22 +83,15 @@ if [ "$started" != "$(docker inspect -f '{{.State.StartedAt}}' "${NAME:-vps-psip
 fi
 
 if [ -z "$reason" ]; then
-  [ "$fails" -gt 0 ] && log "recovered (exit $(curl -s --max-time 15 "${S[@]}" https://api.ipify.org 2>/dev/null), country ${gl:-?})"
   fails=0
 else
   fails=$(( fails + 1 ))
-  log "check failed ($reason), $fails in a row"
 fi
-[ -n "$kbps" ] && log "throughput ${kbps} KB/s (country ${gl:-?}, server ${sr:-?}${pooltag})${bulk:+; $bulk}${t204:+; generate_204 in ${t204}s}"
 
 if [ -n "$block" ]; then
   gemini_blocks=$(( gemini_blocks + 1 ))
-  log "check failed ($block), $gemini_blocks in a row"
 elif [ "$gem_rc" != 125 ]; then
   gemini_blocks=0
-  case "$gem_rc:$gem" in
-    0:'ok — Gemini replies,'*) if [ -z "$reason" ]; then retry_count=0; fi ;;
-  esac
 fi
 
 exit_ip() {
@@ -160,31 +171,64 @@ rotate() {
 save_state() {
   local temporary
   temporary=$(mktemp "${STATE}.XXXXXXXX") || return 1
-  if ! printf 'fails=%q\ntunnel=%q\ngemini_blocks=%q\nretry_count=%q\n' \
-      "$fails" "$started" "$gemini_blocks" "$retry_count" > "$temporary" ||
+  if ! printf 'fails=%q\ntunnel=%q\ngemini_blocks=%q\nretry_count=%q\nreport_version=1\noutcome=%q\nfailure_class=%q\nlast_attempt=%q\nlast_success=%q\n' \
+      "$fails" "$started" "$gemini_blocks" "$retry_count" "$outcome" "$failure_class" "$last_attempt" "$last_success" > "$temporary" ||
       ! mv -f -- "$temporary" "$STATE"; then
     rm -f -- "$temporary"
     return 1
   fi
 }
 
-if [ "$decisive" = 1 ] || [ "$fails" -ge "${FAIL_THRESHOLD:-2}" ] ||
-   { [ -n "$block" ] && [ "$gemini_blocks" -ge "$block_threshold" ]; }; then
-  if [ "$retry_count" -lt "$retry_limit" ]; then
-    retry_count=$(( retry_count + 1 ))
-    save_state || exit 1
-    if rotate; then
-      fails=0
-      gemini_blocks=0
-      log_tunnels
-    fi
-    started="$(docker inspect -f '{{.State.StartedAt}}' "${NAME:-vps-psiphon}" 2>/dev/null)"
-  else
-    log 'automatic IP retries exhausted; waiting for a confirmed recovery'
-  fi
+previous=$outcome
+# A lock conflict or a rate-limit pause is not a new measurement.
+if [ "$gem_rc" = 125 ] && [ -z "$reason" ]; then
+  save_state
+  exit $?
+fi
+last_attempt=$(date +%s) || exit 1
+if [ -n "$reason$block" ]; then
+  failure_class=${reason%% *}
+  failure_class=${failure_class:-$block}
+  outcome=failed
+elif [[ "$gem_rc:$gem" == "0:ok — Gemini replies,"* ]]; then
+  retry_count=0
+  last_success=$last_attempt
+  failure_class=none
+  outcome=healthy
+else
+  outcome=unknown
+  case "$gem_rc:$gem" in
+    2:'inconclusive (page answered 429,'*|2:'inconclusive (StreamGenerate answered 429)'*) failure_class=rate-limited ;;
+    *) failure_class=inconclusive ;;
+  esac
 fi
 
-save_state
+if [[ $previous == exhausted && $outcome != healthy ]] ||
+   [[ $outcome == failed && $retry_count -ge $retry_limit ]]; then
+  outcome=exhausted
+elif [[ $outcome == failed && ( $decisive == 1 || $fails -ge ${FAIL_THRESHOLD:-2} ||
+      ( -n $block && $gemini_blocks -ge $block_threshold ) ) ]]; then
+  retry_count=$(( retry_count + 1 ))
+  outcome=retrying
+  save_state || exit 1
+  if rotate; then
+    fails=0
+    gemini_blocks=0
+    log_tunnels
+  elif [ "$retry_count" -ge "$retry_limit" ]; then
+    outcome=exhausted
+  fi
+  started="$(docker inspect -f '{{.State.StartedAt}}' "${NAME:-vps-psiphon}" 2>/dev/null)"
+fi
+
+save_state || exit 1
+if [ "$previous" != "$outcome" ]; then
+  case "$outcome" in
+    exhausted) log "automatic IP retries exhausted ($failure_class); checking recovery every 15 minutes" ;;
+    healthy) log 'exit healthy: Gemini reply confirmed' ;;
+    *) log "exit $outcome ($failure_class)" ;;
+  esac
+fi
 '''
 
 
@@ -213,12 +257,12 @@ def adapt(text):
         ),
         (
             TUNNEL_STATE,
-            TUNNEL_STATE + '\ngemini_blocks=0; retry_count=0',
+            TUNNEL_STATE + '\ngemini_blocks=0; retry_count=0\n'
+            'outcome=unknown; failure_class=none; last_attempt=0; last_success=0',
         ),
         (
             TUNNEL_RESET,
-            'if [ "$tunnel" != "$started" ]; then\n'
-            '  fails=0\n  gemini_blocks=0\nfi',
+            BEFORE_PROBE,
         ),
     )
     for original, replacement in replacements:
@@ -242,6 +286,75 @@ def prepare(watchdog, check, destination):
     return 0
 
 
+def report(state, started, local, timer):
+    """Read only our versioned fields. Never source the installed shell state."""
+    data = dict(local=local, timer=timer, application="unknown", reason="no_data", stale=None,
+                last_attempt=None, last_success=None, failure_class=None,
+                retries=None, exhausted=None)
+    if state:
+        path = Path(state)
+        try:
+            if not path.is_symlink() and path.is_file() and path.stat().st_size <= 4096:
+                values = dict(line.split("=", 1) for line in path.read_text().splitlines())
+                update_report(data, values, started, int(time.time()))
+        except (OSError, KeyError, ValueError):
+            pass
+
+    if local == "failed":
+        data.update(status="failed", reason="local_unavailable")
+    elif data["exhausted"] and data["application"] == "failed":
+        data.update(status="failed", reason="retries_exhausted")
+    elif timer == "failed":
+        data.update(status="degraded", reason="timer_unavailable")
+    elif data["application"] == "healthy":
+        data.update(status="healthy")
+    elif data["reason"] in ("no_data", "tunnel_changed"):
+        data.update(status="unknown")
+    else:
+        data.update(status="degraded")
+    return data
+
+
+def update_report(data, values, started, now):
+    if values["report_version"] != "1":
+        return
+    attempt = int(values["last_attempt"])
+    success = int(values["last_success"])
+    retries = int(values["retry_count"])
+    outcome = values["outcome"]
+    failure = values["failure_class"]
+    if not (0 <= success <= attempt <= now and 0 <= retries <= 2 and
+            outcome in ("unknown", "healthy", "failed", "retrying", "exhausted") and
+            re.fullmatch("[a-z][a-z0-9-]{0,40}", failure)):
+        return
+    if outcome == "healthy" and (attempt != success or retries or failure != "none"):
+        return
+    if outcome == "exhausted" and retries != 2:
+        return
+    if not started or started != values["tunnel"]:
+        data.update(reason="tunnel_changed")
+        return
+    if not attempt:
+        return
+    exhausted = outcome == "exhausted"
+    data.update(last_attempt=attempt, last_success=success or None,
+                failure_class=None if failure == "none" else failure,
+                retries=retries, exhausted=exhausted)
+    # Allow five minutes for a slow probe or a delayed timer. Exhausted exits
+    # are checked only every fifteen minutes.
+    data["stale"] = now - attempt > (1200 if exhausted else 300)
+    if data["stale"]:
+        data.update(reason="stale")
+    elif outcome == "healthy":
+        data.update(application="healthy", reason=None)
+    elif outcome in ("failed", "exhausted"):
+        data.update(application="failed", reason=failure)
+    elif outcome == "retrying":
+        data.update(reason="retrying")
+    else:
+        data.update(reason=failure)
+
+
 def main(watchdog, check, destination):
     try:
         if watchdog == "--installer":
@@ -258,4 +371,7 @@ def main(watchdog, check, destination):
 
 
 if __name__ == "__main__":
-    sys.exit(main(*sys.argv[1:]))
+    if sys.argv[1:2] == ["--status"]:
+        print(json.dumps(report(*sys.argv[2:])))
+    else:
+        sys.exit(main(*sys.argv[1:]))

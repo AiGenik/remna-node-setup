@@ -46,6 +46,11 @@ source "$PROJECT_DIR/lib/updates.sh"
 # shellcheck source=lib/port-preflight.sh
 source "$PROJECT_DIR/lib/port-preflight.sh"
 
+# shellcheck source=lib/migration.sh
+source "$PROJECT_DIR/lib/migration.sh"
+# shellcheck source=lib/diagnostics.sh
+source "$PROJECT_DIR/lib/diagnostics.sh"
+
 # Only the SSH launcher and its controlled release handoff assign this ticket.
 SSH_MENU_TICKET=
 SSH_PANEL_PROBE_HOST=
@@ -96,7 +101,9 @@ Remna Node Setup
   remna-node-setup bbr                 Включить BBR и fq
   remna-node-setup ipv6 [disable|enable|status]  Отключить или включить IPv6
   remna-node-setup status              Статус
-  remna-node-setup doctor              Диагностика настроек и сервисов
+  remna-node-setup doctor [--json|--large] Диагностика, локальный JSON или крупные каталоги
+  remna-node-setup firewall [plan|apply] Проверить и исправить порядок цепочек UFW
+  remna-node-setup migrate-node [--plan|--apply|--rollback] Перенос внешнего Compose
   remna-node-setup audit               Полный аудит (Gemini, YouTube, Certbot dry-run)
   remna-node-setup versions            Таблица установленных и свежих версий
   remna-node-setup preflight           Проверить порты и связь с панели до установки
@@ -124,7 +131,7 @@ HELP
 
 self_test() {
     local name
-    for name in node_apply node_verify node_restore_runtime node_release_image selfsteal_apply selfsteal_verify \
+    for name in doctor_json psiphon_status_json security_firewall_change node_migrate node_apply node_verify node_restore_runtime node_release_image selfsteal_apply selfsteal_verify \
         nginx_selfsteal_apply nginx_selfsteal_stop security_apply security_preflight security_detect_vpn_ports \
         apt_install_current apt_upgrade_installed_preview apt_upgrade_installed_apply \
         security_prompt_vpn_ports security_vpn_status security_os_updates_status bbr_apply ipv6_apply \
@@ -136,6 +143,9 @@ self_test() {
         psiphon_profile psiphon_profile_merge psiphon_outbound \
         vpn_port_wizard update_all show_versions audit_live standalone_port_preflight ui_splash_intro; do
         declare -F "$name" >/dev/null || { fail "Не загружен модуль $name."; return 1; }
+    done
+    for name in diagnostics.py storage.py migration.py firewall.py boot-check.sh remna-node-setup-doctor.service; do
+        [[ -s $PROJECT_DIR/lib/$name ]] || { fail "Отсутствует модуль $name."; return 1; }
     done
     [[ -r $PROJECT_DIR/lib/psiphon-gemini.py ]] || { fail 'Адаптер проверки Gemini отсутствует.'; return 1; }
     [[ -r $PROJECT_DIR/lib/psiphon-watchdog.py ]] || { fail 'Адаптер watchdog Psiphon отсутствует.'; return 1; }
@@ -173,7 +183,18 @@ if [[ $REMNA_INTRO_MODE == demo && $# == 0 ]]; then
 fi
 
 ensure_host
+# These commands must work without creating directories, taking the write lock or initializing the UI.
+case "${1-} ${2-}" in
+    "doctor --json") [[ $# == 2 ]] || exit 2; doctor_json; exit ;;
+    "migrate-node "|"migrate-node --plan") [[ $# -le 2 ]] || exit 2; node_migrate --plan; exit ;;
+    "firewall "|"firewall plan") [[ $# -le 2 ]] || exit 2; security_firewall_change plan; exit ;;
+esac
 install -d -m 0700 -- "$CONFIG_DIR" "$STATE_DIR" "$BACKUP_DIR"
+# A pre-1.4 updater switches the active symlink without installing the new unit.
+if [[ ! -e /etc/systemd/system/remna-node-setup-doctor.service &&
+      $PROJECT_DIR -ef $RELEASE_ROOT/current && ${1-} != __network-timeout ]]; then
+    release_doctor_unit
+fi
 
 if [[ ${1-} == __network-timeout ]]; then
     release_acquire_lock nowait || exit 1

@@ -16,7 +16,7 @@ if [[ -n "${2:-}" && "$2" != "v$version" ]]; then
 fi
 (
     cd -- "$project_dir"
-    payload=(remna-node-setup remna-ssh remna-ssh.ps1 install.sh versions.json lib templates)
+    payload=(remna-node-setup remna-ssh remna-ssh.ps1 install.sh versions.json lib templates scripts/check-node.py)
     for optional in docs README.md LICENSE SECURITY.md; do
         [[ ! -e "$optional" ]] || payload+=("$optional")
     done
