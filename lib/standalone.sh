@@ -120,6 +120,9 @@ _standalone_detect_node_access() {
     if [[ -n $NODE_PORT && -z $PANEL_IPS ]]; then
         PANEL_IPS=$(security_ufw_panel_ips_for_port "$NODE_PORT" 2>/dev/null || :)
     fi
+    if [[ -n $NODE_PORT && -z $PANEL_IPS ]] && declare -F _ssh_panel_source_ip >/dev/null; then
+        PANEL_IPS=$(_ssh_panel_source_ip 2>/dev/null || :)
+    fi
 }
 
 _standalone_apply_security() {

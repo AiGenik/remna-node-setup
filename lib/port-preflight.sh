@@ -88,6 +88,7 @@ port_preflight() {
                 esac
             done
         else
+            if [[ -z $source_ips ]]; then auto_source=yes; fi
             active=$(yes_no '  Запустить проверку с панели?' y) || return
         fi
     else
@@ -128,7 +129,6 @@ port_preflight() {
             # shellcheck disable=SC2086 # Space-separated normalized IPs from check_panel_ips.
             python3 "$PROJECT_DIR/lib/port-probe.py" --outbound $source_ips || :
         fi
-        if [[ $mode == install ]]; then ui_pause 'продолжить'; fi
         return
     fi
     if [[ -z $destination ]]; then

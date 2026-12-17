@@ -30,23 +30,22 @@ _psiphon_advance_region="$fixture/upstream/advance-region"
 _psiphon_install_paths=("$_psiphon_environment" "$_psiphon_watchdog_dir/watchdog" "$_psiphon_tun_tool"
     "$_psiphon_watchdog_dir/gemini-check" "$_psiphon_watchdog_dropin" "$_psiphon_watchdog_timer_dropin")
 
-# Optionally compare the actual offline release, without executing its installer.
+# Optionally verify the actual offline release, without executing its installer.
 if [[ -n ${1:-} ]]; then
     [[ $(_psiphon_digest "$1") == "$PSIPHON_INSTALLER_SHA256" ]]
-    _psiphon_adapt_installer "$1" "$fixture/adapted"
-    bash -n "$fixture/adapted"
-    python3 - "$1" "$fixture/adapted" "$fixture/upstream" <<'PY'
+    bash -n "$1"
+    python3 - "$1" "$fixture/upstream" <<'PY'
 from pathlib import Path
 import re
 import sys
-before, after, out = map(Path, sys.argv[1:])
+source, out = map(Path, sys.argv[1:])
 out.mkdir()
 for name in ("watchdog", "gemini-check", "advance-region"):
     pattern = rf'^put "/usr/local/sbin/\$P-{name}" <<\x27([A-Za-z0-9]+)\x27\n(.*?)^\1\n'
-    original, adapted = [re.findall(pattern, p.read_text(), re.M | re.S) for p in (before, after)]
-    assert len(original) == 1 and original == adapted
+    found = re.findall(pattern, source.read_text(), re.M | re.S)
+    assert len(found) == 1
     target = out / name
-    target.write_text(original[0][1].replace("@P@", "vps-psiphon"))
+    target.write_text(found[0][1].replace("@P@", "vps-psiphon"))
     target.chmod(0o700)
 PY
     _psiphon_native_files
@@ -76,10 +75,15 @@ systemctl() {
         'show -p LoadState --value '*) echo loaded ;;
         daemon-reload) echo reload >> "$TEST_TRACE" ;;
         'enable --now vps-psiphon-watchdog.timer')
-            [[ -x $_psiphon_watchdog_dir/watchdog && ! -e $_psiphon_watchdog_dir/gemini-check &&
-                -s $_psiphon_watchdog_dropin && -s $_psiphon_watchdog_timer_dropin ]] || return 1
+            [[ ! -e $_psiphon_watchdog_dir/watchdog && ! -e $_psiphon_watchdog_dir/gemini-check &&
+                ! -e $_psiphon_watchdog_dropin && -s $_psiphon_watchdog_timer_dropin ]] || return 1
             touch "$fixture/timer-active"
             echo enabled >> "$TEST_TRACE" ;;
+        'restart vps-psiphon-watchdog.timer')
+            [[ ! -e $_psiphon_watchdog_dir/watchdog && ! -e $_psiphon_watchdog_dir/gemini-check &&
+                ! -e $_psiphon_watchdog_dropin && -s $_psiphon_watchdog_timer_dropin ]] || return 1
+            touch "$fixture/timer-active"
+            echo restarted >> "$TEST_TRACE" ;;
         'is-active --quiet vps-psiphon-watchdog.timer'|'is-enabled --quiet vps-psiphon-watchdog.timer')
             [[ -e $fixture/timer-active ]] ;;
         'stop vps-psiphon-watchdog.timer') rm -f "$fixture/timer-active" ;;
@@ -105,18 +109,17 @@ ui_install_checkpoint() { :; }
 _node_docker() { return 1; }
 curl() { [[ $* == *'--interface 10.9.1.2 '* && ${tun_down:-no} == no ]]; }
 psiphon_is_managed() { [[ -s $fixture/psiphon.json ]]; }
-_psiphon_download_installer() { :; }
-_psiphon_adapt_installer() {
-    cat > "$2" <<'INSTALL'
+_psiphon_download_installer() {
+    cat > "$1" <<'INSTALL'
 set -eu
 [[ $1 == --region && $3 == --socks-port && $4 == 1081 && $* == *' --bind-loopback '* &&
-   $* == *' --impersonate-gemini '* && $* == *' --no-http '* && $* != *--no-watchdog* ]]
+   $* == *' --impersonate-gemini '* && $* == *' --turbo '* && $* == *' --no-http '* && $* != *--no-watchdog* ]]
 echo install >> "$TEST_TRACE"
 pool=''
 if [[ $2 == *,* ]]; then pool=${2//,/ }; fi
 deny=RU
 if [[ ${!#} == 'RU BY' ]]; then deny='RU BY'; fi
-printf "EGRESS_REGION=%s\nREGION_POOL='%s'\nDENY_REGIONS='%s'\nREMNA_TUN=1\nIMPERSONATE_GEMINI=1\n" \
+printf "EGRESS_REGION=%s\nREGION_POOL='%s'\nDENY_REGIONS='%s'\nTUN_DEV=vps-psiphon\nIMPERSONATE_GEMINI=1\nFAIL_THRESHOLD=1\n" \
     "${2%%,*}" "$pool" "$deny" > "$TEST_ENV"
 INSTALL
 }
@@ -129,9 +132,10 @@ if tun_down=yes _psiphon_install NL 1081 >/dev/null 2>&1; then exit 1; fi
 _psiphon_install "$_psiphon_default_region_pool" 1081
 diff -u <(printf 'install\nreload\nenabled\n') "$TEST_TRACE"
 grep -Fxq "REGION_POOL='NL DE CA FR US SE GB'" "$_psiphon_environment"
+grep -Fxq 'FAIL_THRESHOLD=1' "$_psiphon_environment"
 grep -Fxq 'OnActiveSec=60s' "$_psiphon_watchdog_timer_dropin"
 grep -Fxq 'OnUnitInactiveSec=60s' "$_psiphon_watchdog_timer_dropin"
-cmp "$PROJECT_DIR/lib/psiphon-native.bash" "$_psiphon_watchdog_dir/watchdog"
+[[ ! -e $_psiphon_watchdog_dir/watchdog && ! -e $_psiphon_watchdog_dropin ]]
 jq -e '.version=="1.9" and .port==1081' "$fixture/psiphon.json" >/dev/null
 
 # An upstream rotation must not cause another installation.
@@ -141,7 +145,8 @@ psiphon_update
 [[ ! -s $TEST_TRACE ]]
 psiphon_status_json | jq -e '.region == "DE" and .mode == "list" and .transport == "tun" and .timer == "healthy"' >/dev/null
 # Foreign changes are protected.
-echo foreign >> "$_psiphon_watchdog_dir/watchdog"
+mkdir -p "$_psiphon_watchdog_dir"
+echo foreign > "$_psiphon_watchdog_dir/watchdog"
 if psiphon_update 2>/dev/null; then exit 1; fi
 [[ ! -s $TEST_TRACE ]]
 # Present a recognized legacy pair, without storing old implementations.
@@ -181,11 +186,12 @@ grep -Fxq "DENY_REGIONS='RU BY'" "$_psiphon_environment"
 [[ ! -e $_psiphon_watchdog_dir/gemini-check && -e $fixture/timer-active ]]
 jq -e '.version=="1.9" and .port==1081' "$fixture/psiphon.json" >/dev/null
 [[ ! -e $_psiphon_watchdog_state ]]
-# Refresh an earlier 1.9 TUN build in place, without changing its IP or timer.
+# Refresh an earlier 1.9 TUN build in place, cleaning up legacy wrapper files.
 : > "$TEST_TRACE"
+mkdir -p "$_psiphon_watchdog_dir"
 printf 'previous TUN launcher' > "$_psiphon_watchdog_dir/watchdog"
 printf 'previous TUN copy' > "$_psiphon_watchdog_dir/gemini-check"
 psiphon_update
-[[ $(< "$TEST_TRACE") == reload && ! -e $_psiphon_watchdog_dir/gemini-check ]]
-cmp "$PROJECT_DIR/lib/psiphon-native.bash" "$_psiphon_watchdog_dir/watchdog"
-echo 'TUN installation, 1.3 migration, native timer, idempotency and rollback OK'
+diff -u <(printf 'reload\nrestarted\n') "$TEST_TRACE"
+[[ ! -e $_psiphon_watchdog_dir/watchdog && ! -e $_psiphon_watchdog_dir/gemini-check ]]
+echo 'TUN installation, 1.3 migration, native timer, turbo, idempotency and rollback OK'

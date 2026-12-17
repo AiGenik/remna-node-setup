@@ -19,7 +19,7 @@ routes() {
         [.[] | select((.table|tostring) == ($n|tostring))]'
 }
 interface_ok() {
-    owned || return 1
+    [[ -r /sys/class/net/$dev/tun_flags ]] || return 1
     ip -j -4 addr show dev "$dev" | jq -e --arg a "$addr" '
         .[0] | (.flags | index("UP") != null) and ([.addr_info[].local] == [$a])' >/dev/null || return 1
 }

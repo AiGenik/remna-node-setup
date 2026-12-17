@@ -97,9 +97,34 @@ check_panel_ips() {
     printf '%s\n' "$addresses"
 }
 
+_ssh_panel_source_ip() {
+    local host=${SSH_PANEL_SOURCE_HOST:-} ip
+    [[ -n $host ]] || return 1
+    if ip=$(normalize_ips "$host" 2>/dev/null) && [[ -n $ip ]]; then
+        printf '%s\n' "$ip"
+        return 0
+    fi
+    if valid_domain "$host"; then
+        ip=$(python3 - "$host" <<'PY' 2>/dev/null
+import socket, sys
+try:
+    print(socket.gethostbyname(sys.argv[1]))
+except OSError:
+    sys.exit(1)
+PY
+        ) && ip=$(normalize_ips "$ip" 2>/dev/null) && [[ -n $ip ]] && {
+            printf '%s\n' "$ip"
+            return 0
+        }
+    fi
+    return 1
+}
+
 ask_panel_ips() {
-    info '  Узнайте IP на сервере панели.' >&2
-    info '  curl -4fsS https://api.ipify.org' >&2
+    if [[ -z ${1:-} ]]; then
+        info '  Узнайте IP на сервере панели.' >&2
+        info '  curl -4fsS https://api.ipify.org' >&2
+    fi
     wizard_input 'IP панели' "$1" check_panel_ips
 }
 
@@ -357,6 +382,9 @@ install_wizard() {
             if [[ -n $NODE_PORT ]]; then
                 if [[ -z $PANEL_IPS && $install_node == no ]]; then
                     PANEL_IPS=$(security_ufw_panel_ips_for_port "$NODE_PORT" 2>/dev/null || :)
+                fi
+                if [[ -z $PANEL_IPS ]]; then
+                    PANEL_IPS=$(_ssh_panel_source_ip 2>/dev/null || :)
                 fi
                 PANEL_IPS=$(ask_panel_ips "$PANEL_IPS") || return
             fi

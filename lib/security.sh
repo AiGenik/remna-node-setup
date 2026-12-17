@@ -53,6 +53,10 @@ _security_ufw_conf_enabled() {
     grep -Eq '^[[:space:]]*ENABLED=yes([[:space:]]|$)' "$conf"
 }
 
+_security_ufw_ipv6_enabled() {
+    [[ ! -f /etc/default/ufw ]] || grep -Eq '^IPV6=yes([[:space:]]|$)' /etc/default/ufw
+}
+
 security_firewall_report() {
     local port=${NODE_PORT:-${_NODE_EXT_PORT:-}} peers=${PANEL_IPS:-} managed=no
     if [[ -n $peers && ${ENABLE_SECURITY:-no} == yes ]]; then managed=yes; fi
@@ -335,9 +339,9 @@ PY
         return 1
     fi
 
-    # UFW enables IPv6 filtering by default. Absence of the file is
-    # expected during preflight before package installation.
-    if [[ -f /etc/default/ufw ]] && ! grep -Eq '^IPV6=yes([[:space:]]|$)' /etc/default/ufw; then
+    # UFW enables IPv6 filtering by default. Allow IPV6=no when the user
+    # explicitly disables IPv6 on the host.
+    if [[ ${DISABLE_IPV6:-no} != yes ]] && ! _security_ufw_ipv6_enabled; then
         fail "В UFW отключена фильтрация IPv6. Проверьте IPV6=yes в /etc/default/ufw."
         return 1
     fi
@@ -478,7 +482,9 @@ security_set_panel_access() {
     [[ $external == yes ]] || return 0
     # UFW leaves an existing administrator rule in its original position on
     # prepend. Append a missing denial after the verified panel permissions.
-    for family in 4 6; do
+    local -a families=(4)
+    if _security_ufw_ipv6_enabled; then families+=(6); fi
+    for family in "${families[@]}"; do
         policy=$(security_panel_policy "$family") || return
         if [[ $policy == needs-deny ]]; then
             if [[ $family == 4 ]]; then network=0.0.0.0/0; else network=::/0; fi
@@ -529,7 +535,9 @@ security_apply() {
     fi
     security_ufw_active || { fail "UFW не активировался."; return 1; }
     if [[ -n ${NODE_PORT:-} ]]; then
-        for family in 4 6; do
+        local -a check_families=(4)
+        if _security_ufw_ipv6_enabled; then check_families+=(6); fi
+        for family in "${check_families[@]}"; do
             policy=$(security_panel_policy "$family") || return
             [[ $policy == protected ]] || { fail "В UFW IPv$family отсутствует запрет TCP $NODE_PORT для остальных адресов."; return 1; }
         done
