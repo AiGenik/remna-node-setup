@@ -88,7 +88,9 @@ bbr_active() { return 0; }
 psiphon_is_managed() { return 1; }
 _psiphon_existing_install() { return 1; }
 _psiphon_prepare_tun() { :; }
-_psiphon_default_port() { printf '1080\n'; }
+_psiphon_default_port() { printf '1081\n'; }
+_psiphon_transport() { echo tun; }
+_psiphon_tun_tool=/bin/true
 _psiphon_install() {
     [[ ( -f $STATE_DIR/node-applied || $EXPECTED_MODE == host-only ) && $1 == NL && $2 == 1081 ]] || return 1
     printf 'TEST-PSIPHON\n'
@@ -310,8 +312,6 @@ with Terminal(node_version="3.4.5") as terminal:
     terminal.enter("y")
     terminal.expect("Регион Psiphon (auto, одна страна NL или автосмена по списку NL,DE,SE) → [NL,DE,CA,FR,US,SE,GB]")
     terminal.enter("nl")
-    terminal.expect("Локальный порт SOCKS5 → [1080]")
-    terminal.enter("1081")
     terminal.expect("Добавить российские домены и IP в шаблон Psiphon? [y/N]")
     terminal.enter("y")
     terminal.expect("Включить ночные автообновления (04:00)? [Y/n]")
@@ -335,7 +335,7 @@ with Terminal(node_version="3.4.5") as terminal:
     assert "Версия ноды · 3.4.5" in without_ansi(screen)
     assert KEY_MARKER.encode() not in screen
     assert b"3333" in screen and b"nginx" in screen and b"9443/tcp 2443/udp" in screen
-    assert b"Psiphon 1.9 (NL)" in screen and b"127.0.0.1:1081" in screen
+    assert b"Psiphon 1.9 (NL)" in screen and b"TUN 10.9.1.2" in screen and b"127.0.0.1:1081" not in screen
     assert termios.tcgetattr(terminal.fd)[3] & termios.ECHO
     terminal.enter("y")
     screen = terminal.expect("Enter — вернуться в меню")
@@ -344,7 +344,7 @@ with Terminal(node_version="3.4.5") as terminal:
     assert "›  Docker и образ ноды" in progress and "›  Контейнер Remnawave" in progress
     finished = without_ansi(screen.split(CLEAR)[-1])
     assert 1 <= finished.count("✓") <= 2 and "Установка завершена" in finished
-    assert "Вставьте эти объекты в outbounds" in finished and '"port": 1081' in finished
+    assert "Вставьте эти объекты в outbounds" in finished and '"sendThrough": "10.9.1.2"' in finished
     assert "Вставьте эти правила в routing.rules" in finished
     assert "geosite:category-ru" in finished and "geoip:ru" in finished
     assert "Сеть ждёт подтверждения SSH" in finished
@@ -376,8 +376,6 @@ for component in ("none", "bbr", "psiphon", "protection"):
         if component == "psiphon":
             terminal.expect("Регион Psiphon")
             terminal.enter("nl")
-            terminal.expect("Локальный порт SOCKS5")
-            terminal.enter("1081")
             terminal.expect("Добавить российские домены и IP")
             terminal.enter("y")
         terminal.expect("Включить ночные автообновления")
@@ -405,7 +403,7 @@ for component in ("none", "bbr", "psiphon", "protection"):
             terminal.enter("y")
             finished = without_ansi(terminal.expect("Enter — вернуться в меню"))
             assert "TEST-DOCKER" in finished and "TEST-PSIPHON" in finished
-            assert '"port": 1081' in finished and "geoip:ru" in finished
+            assert '"sendThrough": "10.9.1.2"' in finished and "geoip:ru" in finished
             assert "TEST-HOST-ONLY" not in finished and "Пакеты защиты" not in finished
         else:
             finished = without_ansi(terminal.expect("Enter — вернуться в меню"))
@@ -442,7 +440,7 @@ assert "TEST-APPLIED" not in preflight_failed.stdout and "Начать уста�
 psiphon_failed = subprocess.run(
     ["bash", "-c", FIXTURE, "ui-test", "install_wizard"],
     cwd=ROOT, env={**ENV, "EXPECTED_WEBSERVER": "nginx", "EXPECTED_MODE": "full", "FAIL_PSIPHON": "yes"},
-    input="\n".join([*base_inputs, "y", "NL", "1081", "n", *network_inputs]),
+    input="\n".join([*base_inputs, "y", "NL", "n", *network_inputs]),
     capture_output=True, text=True,
 )
 assert psiphon_failed.returncode == 1

@@ -27,11 +27,17 @@ if _psiphon_port_bindings_ok 1080; then exit 1; fi
 psiphon_is_managed() { [[ $managed == yes ]]; }
 _psiphon_existing_install() { [[ $external == yes ]]; }
 _psiphon_prepare_tun() { [[ $tun == yes ]]; }
-_psiphon_default_port() { echo 1080; }
+ss() {
+    if [[ ${busy:-} == all || $3 == "sport = :${busy:-}" ]]; then echo LISTEN; fi
+}
 wizard_input() { "$3" "$2"; }
 managed=no external=no tun=yes
 psiphon_select_settings
 [[ $PSIPHON_REGION == NL,DE,CA,FR,US,SE,GB && $PSIPHON_PORT == 1080 ]]
+busy=1080 psiphon_select_settings
+[[ $PSIPHON_PORT == 1081 ]]
+busy=all psiphon_select_settings
+valid_port "$PSIPHON_PORT" && [[ $PSIPHON_PORT -gt 1090 ]] || exit 1
 if tun=no psiphon_select_settings; then exit 1; fi
 printf "SOCKS_PORT=1081\nEGRESS_REGION=DE\n" > "$_psiphon_environment"
 _psiphon_external_endpoint() { [[ $1 == 1081 ]]; }
@@ -51,6 +57,8 @@ managed=yes running=no
 psiphon_update
 [[ ! -e $fixture/install ]]
 printf '{"region":"DE","port":1081}\n' > "$fixture/psiphon.json"
+psiphon_select_settings
+[[ $PSIPHON_PORT == 1081 ]]
 running=yes
 psiphon_update
 [[ $(< "$fixture/install") == 'DE,CA,FR,US,SE,GB,NL 1081' ]]

@@ -457,7 +457,7 @@ install_wizard() {
     fi
     if [[ $gemini == yes ]]; then
         if psiphon_is_managed || ! _psiphon_existing_install; then
-            info "  Gemini     Psiphon 1.9 (${PSIPHON_REGION:-auto}) · TUN · 127.0.0.1:$PSIPHON_PORT"
+            info "  Gemini     Psiphon 1.9 (${PSIPHON_REGION:-auto}) · TUN 10.9.1.2"
         else
             info "  Gemini     Внешний Psiphon · 127.0.0.1:$PSIPHON_PORT"
         fi

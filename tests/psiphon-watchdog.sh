@@ -145,11 +145,12 @@ echo foreign >> "$_psiphon_watchdog_dir/watchdog"
 if psiphon_update 2>/dev/null; then exit 1; fi
 [[ ! -s $TEST_TRACE ]]
 # Present a recognized legacy pair, without storing old implementations.
-printf 'legacy watcher' > "$_psiphon_watchdog_dir/watchdog"
 printf 'legacy probe' > "$_psiphon_watchdog_dir/gemini-check"
 _psiphon_digest() {
     local sum
     case $(cat "$1") in
+        '1.3.22 watcher') echo ad0cd3e857c0283645300ef38fd10c3ef81465c85b4ab8a66a741c89b9e69691 ;;
+        '1.3.23 watcher') echo 94ab5c3f4b126794d83ffc6eb39373541d0d6d3480b463c84d52ebf5c94a09b7 ;;
         'legacy watcher') echo cda44bf42a14262206b99ef6575b2df8f9b614057d1af30cb020fcf80439869f ;;
         'legacy probe') echo 8f40e220375e3ea4084422db55be22f639a8e19575e89f372112b1df96f2ae96 ;;
         'previous TUN launcher') echo 138b6df9bc4798a848106d472b3023f521b9b9dc0aac8331f844b086f253aec4 ;;
@@ -157,8 +158,16 @@ _psiphon_digest() {
         *) sum=$(sha256sum < "$1") && echo "${sum%% *}" ;;
     esac
 }
+for watcher in 'legacy watcher' '1.3.22 watcher' '1.3.23 watcher'; do
+    printf '%s' "$watcher" > "$_psiphon_watchdog_dir/watchdog"
+    _psiphon_known_checks
+done
 printf '{"version":"1.3","port":1081,"region":"DE","commit":"old","image":"old"}\n' > "$fixture/psiphon.json"
 printf "EGRESS_REGION=DE\nREGION_POOL='NL DE SE'\nDENY_REGIONS='RU BY'\n" > "$_psiphon_environment"
+printf 'custom probe' > "$_psiphon_watchdog_dir/gemini-check"
+if psiphon_update 2>/dev/null; then exit 1; fi
+[[ ! -s $TEST_TRACE && $(< "$_psiphon_watchdog_dir/gemini-check") == 'custom probe' ]]
+printf 'legacy probe' > "$_psiphon_watchdog_dir/gemini-check"
 echo previous > "$_psiphon_watchdog_state"
 cp "$_psiphon_environment" "$fixture/old-env"
 if tun_down=yes psiphon_update >/dev/null 2>&1; then exit 1; fi

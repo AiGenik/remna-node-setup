@@ -93,17 +93,19 @@ _psiphon_region() {
 
 _psiphon_default_port() {
     local port listeners
-    for ((port = 1080; port <= 1090; port++)); do
-        listeners=$(ss -H -ltn "sport = :$port") || return 1
-        if [[ -z $listeners ]]; then printf '%s\n' "$port"; return 0; fi
-    done
-    warn 'Порты с 1080 по 1090 заняты. Укажите другой свободный TCP-порт.'
-    printf '\n'
-}
-
-_psiphon_input_port() {
-    valid_port "$1" || { fail 'Укажите корректный порт SOCKS5.'; return 1; }
-    printf '%s\n' "$1"
+    if command -v ss >/dev/null; then
+        for ((port = 1080; port <= 1090; port++)); do
+            listeners=$(ss -H -ltn "sport = :$port") || return 1
+            if [[ -z $listeners ]]; then printf '%s\n' "$port"; return 0; fi
+        done
+    fi
+    # Ask the kernel if the usual range is busy or iproute2 is not installed yet.
+    python3 - <<'PY'
+import socket
+with socket.socket() as sock:
+    sock.bind(("127.0.0.1", 0))
+    print(sock.getsockname()[1])
+PY
 }
 
 _psiphon_docker_ready() {
@@ -389,20 +391,28 @@ _psiphon_digest() {
 }
 
 _psiphon_known_checks() {
-    local w=$_psiphon_watchdog_dir/watchdog g=$_psiphon_watchdog_dir/gemini-check
+    local w=$_psiphon_watchdog_dir/watchdog g=$_psiphon_watchdog_dir/gemini-check watchdog_hash probe_hash
     if [[ ! -e $w && ! -e $g ]]; then return 0; fi
     if cmp -s "$PROJECT_DIR/lib/psiphon-native.bash" "$w" && [[ ! -e $g ]]; then return 0; fi
+    watchdog_hash=$(_psiphon_digest "$w") || return 1
+    probe_hash=$(_psiphon_digest "$g") || return 1
     # Reviewed pre-release builds of 1.4.2.
-    case "$(_psiphon_digest "$w"):$(_psiphon_digest "$g")" in
+    case "$watchdog_hash:$probe_hash" in
         138b6df9bc4798a848106d472b3023f521b9b9dc0aac8331f844b086f253aec4:d3eb08bef38f2ad220b443c73dcbac222589b79128dfb16a2d701814e76558f7|\
         56b5679f8feffd7f01abe14c244f1864c0572ba8341faf3b1321d234b4cf07ff:14f4ccaeb74abb3ef2beda9e13f0de4cb9f52fee3fead90a3128fbe0ac954431|\
         e9211ddf07675fd2593d9a003101ebb7b99d44e6b8f33fddf3e265191b1d8089:8713281d717696332093c1446fbdaabbee7e92fe0f4e0b0435dc29d6c9b61038|\
         9dbfe7bec81b66be26f3c44f7c535c49008b9f30da92ccc0ed88b4395b641633:46f5b7b507dda8546f0a19fc3f156fee95f3e66b04e01ccf5d4c5aec75bb81dd|\
         539638ea491273e4a618ce7fa5994e9d24d62b6cbac96b670763ea30ed0bdb7d:46f5b7b507dda8546f0a19fc3f156fee95f3e66b04e01ccf5d4c5aec75bb81dd) return 0 ;;
     esac
-    # Exact Remna Node Setup 1.4.1 files generated from the reviewed v1.3 release.
-    [[ $(_psiphon_digest "$w") == cda44bf42a14262206b99ef6575b2df8f9b614057d1af30cb020fcf80439869f &&
-       $(_psiphon_digest "$g") == 8f40e220375e3ea4084422db55be22f639a8e19575e89f372112b1df96f2ae96 ]]
+    # Remna Node Setup 1.3.22, 1.3.23 and 1.4.0–1.4.1 generated the same
+    # Gemini probe but three different watchdogs from pinned vps-psiphon 1.3.
+    [[ $probe_hash == 8f40e220375e3ea4084422db55be22f639a8e19575e89f372112b1df96f2ae96 ]] || return 1
+    case $watchdog_hash in
+        ad0cd3e857c0283645300ef38fd10c3ef81465c85b4ab8a66a741c89b9e69691|\
+        94ab5c3f4b126794d83ffc6eb39373541d0d6d3480b463c84d52ebf5c94a09b7|\
+        cda44bf42a14262206b99ef6575b2df8f9b614057d1af30cb020fcf80439869f) return 0 ;;
+        *) return 1 ;;
+    esac
 }
 
 # Supply the list to --region. The upstream installer writes REGION_POOL and
@@ -624,7 +634,7 @@ _psiphon_install() (
     listeners=$(ss -H -ltn "sport = :$port") || return 1
     if [[ -n $listeners ]] &&
         { [[ $managed != yes ]] || ! _psiphon_port_bindings_ok "$port"; }; then
-        fail "Порт TCP $port занят. Укажите свободный порт SOCKS5."
+        fail "Локальный порт $port занят. Не удалось подтвердить, что его использует Psiphon."
         return 1
     fi
     stage=$(mktemp -d "$STATE_DIR/.psiphon.XXXXXX") || return 1
@@ -665,7 +675,7 @@ _psiphon_install() (
         return 1
     fi
     if [[ $managed == yes ]]; then
-        _psiphon_known_checks || { fail 'Проверки Psiphon изменены вручную.'; return 1; }
+        _psiphon_known_checks || { fail "Не удалось распознать проверки Psiphon в $_psiphon_watchdog_dir. Файлы сохранены без изменений."; return 1; }
         if [[ $mode == update && $(_psiphon_settings_region) != "$region" ]]; then
             fail 'Во время подготовки обновления сменился регион. Повторите обновление.'
             return 1
@@ -746,10 +756,10 @@ _psiphon_prepare_tun() {
 }
 
 psiphon_select_settings() {
-    local region=$_psiphon_default_region_pool port=1080
+    local region=$_psiphon_default_region_pool
     if psiphon_is_managed; then
         region=$(_psiphon_settings_region) || return 1
-        port=$(jq -r '.port' "$(_psiphon_marker)") || return 1
+        PSIPHON_PORT=$(jq -er '.port' "$(_psiphon_marker)") || return 1
     elif _psiphon_existing_install; then
         PSIPHON_PORT=$(_psiphon_env_port) || return 1
         if ! _psiphon_external_endpoint "$PSIPHON_PORT"; then
@@ -760,12 +770,11 @@ psiphon_select_settings() {
         info "Будет использован действующий внешний Psiphon на 127.0.0.1:$PSIPHON_PORT."
         return 0
     else
-        if command -v ss >/dev/null; then port=$(_psiphon_default_port) || return 1; fi
+        PSIPHON_PORT=$(_psiphon_default_port) || return 1
     fi
     if [[ $(_psiphon_transport) != tun ]]; then _psiphon_prepare_tun || return 1; fi
-    PSIPHON_REGION=$(wizard_input 'Регион Psiphon (auto, одна страна NL или автосмена по списку NL,DE,SE)' "${region:-auto}" _psiphon_region) || return
     # shellcheck disable=SC2034 # Read by the calling installation wizard.
-    PSIPHON_PORT=$(wizard_input 'Локальный порт SOCKS5' "$port" _psiphon_input_port)
+    PSIPHON_REGION=$(wizard_input 'Регион Psiphon (auto, одна страна NL или автосмена по списку NL,DE,SE)' "${region:-auto}" _psiphon_region)
 } 9<&- # Read-only probes must not pass the operation lock to their helpers.
 
 psiphon_apply_settings() {
@@ -786,7 +795,7 @@ psiphon_configure() {
     psiphon_select_settings || return
     if [[ $UI_INTERACTIVE == yes ]]; then ru=$(psiphon_choose_ru) || return; fi
     if psiphon_is_managed || ! _psiphon_existing_install; then
-        info 'Профиль Xray будет использовать TUN 10.9.1.2. SOCKS5 останется локально для совместимости.'
+        info 'Профиль Xray будет использовать TUN 10.9.1.2.'
     else
         info "Профиль будет использовать SOCKS5 Psiphon по TCP 127.0.0.1:$PSIPHON_PORT."
     fi
