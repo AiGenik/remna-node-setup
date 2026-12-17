@@ -102,7 +102,7 @@ GUEST
 COPYFILE_DISABLE=1 tar --format=ustar -czf - remna-node-setup lib templates versions.json install.sh tests | vm 'mkdir src && tar xzf - -C src'
 python3 tests/vm-panel.py create "$work" | vm 'sudo sh -c "umask 077; cat >/root/test.secret"'
 vm 'cd src && sudo ./install.sh --local && sudo bash tests/vm-migration.sh'
-vm 'cd src && bash tests/psiphon-watchdog.sh && python3 -B tests/psiphon-watchdog.py'
+vm 'cd src && bash tests/psiphon-watchdog.sh && bash tests/psiphon-tun.sh'
 
 stage() {
     echo "Проверка ВМ · $1"

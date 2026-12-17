@@ -35,16 +35,9 @@ traffic_guard_latest_release() {
     ' "$metadata" || { fail "Релиз TrafficGuard не содержит проверяемый стабильный архив для $architecture."; return 1; }
 }
 
-traffic_guard_latest_list() {
-    local dir=$1 repo='shadow-netlab/traffic-guard-lists' path='public/antiscanner.list'
-    local api commit url blob
-    api="https://api.github.com/repos/$repo"
-    traffic_guard_download "$api/commits?path=public%2Fantiscanner.list&per_page=1" "$dir/commits.json" ||
-        { fail "Не удалось узнать текущую версию списка TrafficGuard."; return 1; }
-    commit=$(jq -er '
-        select(type == "array" and length == 1)
-        | .[0].sha | strings | select(test("^[a-f0-9]{40}$"))
-    ' "$dir/commits.json") || { fail "GitHub не вернул корректный коммит списка TrafficGuard."; return 1; }
+# Take all sources from one immutable revision. Never mix revisions or accept a partial set.
+traffic_guard_fetch_list() {
+    local dir=$1 repo=$2 commit=$3 path=$4 api=$5 url blob
     url="https://raw.githubusercontent.com/$repo/$commit/$path"
     traffic_guard_download "$api/contents/$path?ref=$commit" "$dir/list.json" ||
         { fail "Не удалось получить сведения о списке TrafficGuard."; return 1; }
@@ -53,9 +46,9 @@ traffic_guard_latest_list() {
         | select(.size | numbers | . > 0 and . <= 524288 and . == floor)
         | .sha | strings | select(test("^[a-f0-9]{40}$"))
     ' "$dir/list.json") || { fail "Официальный список TrafficGuard не прошёл проверку метаданных."; return 1; }
-    traffic_guard_download "$url" "$dir/list" 524288 ||
+    traffic_guard_download "$url" "$dir/$path" 524288 ||
         { fail "Не удалось загрузить список TrafficGuard."; return 1; }
-    if ! python3 - "$dir/list" "$blob" <<'PY'
+    if ! python3 - "$dir/$path" "$blob" <<'PY'
 import hashlib
 import sys
 from pathlib import Path
@@ -68,7 +61,28 @@ PY
         fail "Список TrafficGuard не совпадает с файлом из указанного коммита."
         return 1
     fi
-    printf '%s\t%s\n' "$commit" "$url"
+    grep -Eq '^[[:space:]]*[0-9a-fA-F:]' "$dir/$path" ||
+        { fail "Пустой список $path."; return 1; }
+    printf '%s\n' "$url" >> "$dir/urls"
+}
+
+traffic_guard_latest_list() {
+    local dir=$1 repo='shadow-netlab/traffic-guard-lists' api commit path
+    api="https://api.github.com/repos/$repo"
+    traffic_guard_download "$api/commits?path=public&per_page=1" "$dir/commits.json" ||
+        { fail "Не удалось узнать текущую версию списков TrafficGuard."; return 1; }
+    commit=$(jq -er '
+        select(type == "array" and length == 1)
+        | .[0].sha | strings | select(test("^[a-f0-9]{40}$"))
+    ' "$dir/commits.json") || { fail "GitHub не вернул корректный коммит списков TrafficGuard."; return 1; }
+    mkdir -p "$dir/public" || return
+    : > "$dir/urls" || return
+    : > "$dir/list" || return
+    for path in public/antiscanner.list public/government_networks.list public/skipa.list; do
+        traffic_guard_fetch_list "$dir" "$repo" "$commit" "$path" "$api" || return
+        cat "$dir/$path" >> "$dir/list" && printf '\n' >> "$dir/list" || return
+    done
+    printf '%s\n' "$commit"
 }
 
 traffic_guard_validate_list() {
@@ -84,7 +98,7 @@ try:
         for address in (sys.argv[3] + " 127.0.0.0/8 ::1").split()
     ]
     active = set()
-    for raw in Path(sys.argv[1]).read_text(encoding="ascii").splitlines():
+    for raw in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
         value = raw.strip()
         if not value or value.startswith("#"):
             continue
@@ -169,7 +183,7 @@ traffic_guard_no_downgrade() {
 
 traffic_guard_prepare() {
     local dir=$1 installed="$STATE_DIR/traffic-guard"
-    local architecture metadata tag version checksum asset_url asset_size list commit list_url
+    local architecture metadata tag version checksum asset_url asset_size commit
 
     case $(uname -m) in
         x86_64) architecture=amd64 ;;
@@ -177,26 +191,34 @@ traffic_guard_prepare() {
         *) fail "TrafficGuard доступен для amd64 и arm64."; return 1 ;;
     esac
     rm -f -- "$dir/refs" "$dir/traffic-guard" || return 1
-    metadata=$(traffic_guard_latest_release "$architecture" "$dir/release.json") || return 1
-    IFS=$'\t' read -r tag checksum asset_url asset_size <<< "$metadata"
-    version=${tag#v}
+    if [[ ${2-} == lists && -s $installed/binary-sha256 ]]; then
+        version=$(< "$installed/version")
+        checksum=$(< "$installed/binary-sha256")
+        traffic_guard_check_hash "$installed/traffic-guard" "$checksum" ||
+            { fail 'Изменён файл TrafficGuard. Требуется ручная проверка.'; return 1; }
+    else
+        metadata=$(traffic_guard_latest_release "$architecture" "$dir/release.json") || return 1
+        IFS=$'\t' read -r tag checksum asset_url asset_size <<< "$metadata"
+        version=${tag#v}
+    fi
     traffic_guard_no_downgrade "$version" "$installed" || return 1
 
-    list=$(traffic_guard_latest_list "$dir") || return 1
-    IFS=$'\t' read -r commit list_url <<< "$list"
+    commit=$(traffic_guard_latest_list "$dir") || return 1
     traffic_guard_validate_list "$dir/list" "$dir/expected" || return 1
     if ! traffic_guard_check_hash "$installed/traffic-guard" "$checksum"; then
+        [[ ${2-} != lists ]] || { fail 'Для подтверждения версии обновите TrafficGuard вручную.'; return 1; }
         traffic_guard_download "$asset_url" "$dir/traffic-guard" "$asset_size" ||
             { fail "Не удалось загрузить TrafficGuard $version."; return 1; }
         traffic_guard_check_hash "$dir/traffic-guard" "$checksum" ||
             { fail "Контрольная сумма TrafficGuard не совпала."; return 1; }
         chmod 0700 "$dir/traffic-guard" || return 1
     fi
-    printf '%s\t%s\t%s\t%s\n' "$version" "$checksum" "$commit" "$list_url" > "$dir/refs"
+    printf '%s\t%s\t%s\n' "$version" "$checksum" "$commit" > "$dir/refs"
 }
 
 traffic_guard_apply() (
     local installed="$STATE_DIR/traffic-guard"
+    local -a urls=() args=()
     local version checksum commit url work_dir=${1:-} binary set_names
     security_ufw_active || { fail "Перед TrafficGuard включите защиту UFW."; return 1; }
 
@@ -206,7 +228,7 @@ traffic_guard_apply() (
         trap "rm -rf -- $(printf '%q' "$work_dir")" EXIT
         traffic_guard_prepare "$work_dir" || return 1
     fi
-    IFS=$'\t' read -r version checksum commit url < "$work_dir/refs" ||
+    IFS=$'\t' read -r version checksum commit < "$work_dir/refs" ||
         { fail "Подготовка TrafficGuard не завершена."; return 1; }
     traffic_guard_no_downgrade "$version" "$installed" || return 1
 
@@ -232,9 +254,11 @@ traffic_guard_apply() (
          traffic_guard_verify "$work_dir" 2>/dev/null; then
         info "TrafficGuard $version включён, правила актуальны (список ${commit:0:12})."
     else
-        # The upstream utility fetches the same commit-addressed URL. Verify the
-        # actual active and reboot-persistent rules independently of its exit code.
-        LC_ALL=C "$binary" full --urls "$url" || return 1
+        # Upstream can skip failed downloads. Compare both resulting sets with the full union.
+        mapfile -t urls < "$work_dir/urls" || return 1
+        [[ ${#urls[@]} == 3 ]] || return 1
+        for url in "${urls[@]}"; do args+=(--urls "$url"); done
+        LC_ALL=C "$binary" full "${args[@]}" || return 1
         traffic_guard_verify "$work_dir" || { fail "Не удалось подтвердить правила TrafficGuard для IPv4 и IPv6."; return 1; }
         install -d -m 0700 "$installed" || return 1
         if [[ $binary != "$installed/traffic-guard" ]]; then
@@ -243,6 +267,7 @@ traffic_guard_apply() (
         printf '%s\n' "$version" > "$installed/version" || return 1
         info "TrafficGuard $version включён (список ${commit:0:12})."
     fi
+    printf '%s\n' "$checksum" > "$installed/binary-sha256" || return
     printf '%s\n' "$commit" > "$installed/list-commit"
 )
 
@@ -302,6 +327,13 @@ traffic_guard_status() {
             if [[ $commit =~ ^[a-f0-9]{40}$ ]]; then suffix=" · база ${commit:0:12}"; fi
         fi
         info "TrafficGuard $(< "$version_file") включён$suffix."
+        if systemctl is-enabled --quiet remna-node-setup-guard.timer &&
+           systemctl is-active --quiet remna-node-setup-guard.timer; then
+            info 'Проверка трёх списков ежедневно в 05:00–05:15 по времени сервера.'
+        else
+            warn 'Не подтверждён ежедневный запуск remna-node-setup-guard.timer.'
+            if [[ ${1-} == required ]]; then return 1; fi
+        fi
         if ! systemctl is-enabled --quiet antiscan-ipset-restore.service ||
             ! systemctl is-enabled --quiet antiscan-move-rules.service; then
             warn 'Автозапуск TrafficGuard не подтверждён. Откройте [1] → [3] → [7] «Восстановить автозапуск защиты».'

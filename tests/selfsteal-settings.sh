@@ -106,3 +106,10 @@ NGINX
     grep -q '^server {' "$_nginx_selfsteal_config"
 )
 printf '%s\n' 'Проверены старые настройки, сохранение портов и HTTPS-перенаправление Caddy/Nginx.'
+
+# A replica must not request HTTP-01 or try to serve the origin's port 80.
+mkdir -p "$STATE_DIR/shared-tls"
+printf 'node.example.com 22 public\n' > "$STATE_DIR/shared-tls/source"
+_nginx_selfsteal_render_config tls > "$CONFIG_DIR/replica.conf"
+grep -Fq "$STATE_DIR/shared-tls/live/node.example.com/fullchain.pem" "$CONFIG_DIR/replica.conf"
+if grep -Eq 'listen (\[::\]:)?80|acme-challenge|nginx-certbot' "$CONFIG_DIR/replica.conf"; then exit 1; fi

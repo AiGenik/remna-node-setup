@@ -217,12 +217,14 @@ node_verify() {
 }
 
 _node_wait_ready() {
-    local attempt
-    for ((attempt = 0; attempt < 25; attempt++)); do
+    # First boot can take over a minute while Ubuntu updates packages.
+    # Stop waiting as soon as the expected container owns the port.
+    local deadline=$((SECONDS + 120))
+    while (( SECONDS < deadline )); do
         if node_verify; then
             return 0
         fi
-        sleep 1
+        sleep 1 || return 1
     done
     fail "Нода не открыла локальный порт вовремя. Проверьте пункт «Логи»."
 }

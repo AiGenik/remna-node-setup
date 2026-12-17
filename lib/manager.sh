@@ -296,7 +296,13 @@ install_wizard() {
             if ! psiphon_is_managed; then gemini_default=n; fi
             if declare -F auto_update_enabled >/dev/null && ! auto_update_enabled; then auto_default=n; fi
         fi
-        install_selfsteal=$(yes_no '  Настроить self-steal для REALITY (веб-сервер + Certbot)?' "$([[ $selfsteal_default == yes ]] && printf y || printf n)") || return
+        if [[ -f $STATE_DIR/shared-tls/source ]]; then
+            install_selfsteal=no
+            info '  Общий TLS уже настроен. Управление в [1] → [3] → [8].'
+        else
+            info '  Для общего TLS на дополнительном сервере пропустите self-steal и выберите [1] → [3] → [8].'
+            install_selfsteal=$(yes_no '  Настроить self-steal для REALITY (веб-сервер + Certbot)?' "$([[ $selfsteal_default == yes ]] && printf y || printf n)") || return
+        fi
         if [[ $install_selfsteal == yes ]]; then
             ENABLE_SELFSTEAL=yes
             if valid_domain "$NODE_DOMAIN"; then
@@ -395,6 +401,7 @@ install_wizard() {
             UI_INSTALL_PHASES+=('Настройка BBR и fq')
         fi
         if [[ $install_ipv6 == yes ]]; then
+            ipv6_check_ssh || return
             scope+=' ipv6'
             if ! has_scope "$scope" selfsteal &&
                declare -F _selfsteal_nginx_owned_config >/dev/null && _selfsteal_nginx_owned_config; then
@@ -444,12 +451,16 @@ install_wizard() {
         if [[ -n $PANEL_IPS ]]; then info "  IP панели  $PANEL_IPS"; fi
         info "  SSH        $SSH_PORT/tcp"
         info "  VPN        ${VPN_PORTS:-будут настроены позже}"
-        if [[ $ENABLE_SELFSTEAL == yes ]]; then info '  ACME       80/tcp (webroot)'; fi
+        if [[ $ENABLE_SELFSTEAL == yes && ! -f $STATE_DIR/shared-tls/source ]]; then info '  ACME       80/tcp (webroot)'; fi
     elif [[ $install_node == yes && ( $ENABLE_SECURITY == no || -z $PANEL_IPS ) ]]; then
         info "  В firewall разрешите TCP $NODE_PORT только с IP панели."
     fi
     if [[ $gemini == yes ]]; then
-        info "  Gemini     Psiphon (${PSIPHON_REGION:-auto}) · 127.0.0.1:$PSIPHON_PORT"
+        if psiphon_is_managed || ! _psiphon_existing_install; then
+            info "  Gemini     Psiphon 1.9 (${PSIPHON_REGION:-auto}) · TUN · 127.0.0.1:$PSIPHON_PORT"
+        else
+            info "  Gemini     Внешний Psiphon · 127.0.0.1:$PSIPHON_PORT"
+        fi
         if [[ $psiphon_ru == yes ]]; then info '  Шаблон     Gemini и российские домены/IP'; fi
     fi
     components=$(printf '%s, ' "${selected_components[@]}")
@@ -523,6 +534,7 @@ apply_selfsteal() {
 add_selfsteal() {
     local scope='config selfsteal' open_acme=no
     require_config || return
+    if [[ -n ${TLS_LOCAL:-} ]]; then NODE_DOMAIN=$TLS_LOCAL; fi
     if ! valid_domain "$NODE_DOMAIN"; then
         info '  Для сертификата нужен домен с DNS-записью на этот VPS.'
         NODE_DOMAIN=$(wizard_input 'Домен ноды' '' check_node_domain) || return
@@ -623,6 +635,7 @@ change_ipv6() {
     if declare -F _selfsteal_nginx_owned_config >/dev/null && _selfsteal_nginx_owned_config; then
         scope+=' selfsteal'
     fi
+    if [[ $desired == yes ]]; then ipv6_check_ssh || return; fi
     run_change "$scope" "$apply_settings" "$desired"
 }
 
@@ -989,7 +1002,7 @@ _doctor_details() {
     if [[ -n $NODE_PORT ]]; then node_status required || result=1; fi
     if [[ $ENABLE_SELFSTEAL == yes ]]; then
         selfsteal_status || result=1
-        _selfsteal_validate_domain report || result=1
+        if [[ ! -f $STATE_DIR/shared-tls/source ]]; then _selfsteal_validate_domain report || result=1; fi
     elif declare -F _selfsteal_external_detect >/dev/null && _selfsteal_external_detect; then
         selfsteal_status || result=1
         NODE_DOMAIN=$_SELFSTEAL_EXT_DOMAIN _selfsteal_validate_domain report || result=1
@@ -1036,7 +1049,7 @@ audit_live() {
         warn 'IPv6 · не отключён (при желании отключите в [1] → [3] → [5]).'
     fi
 
-    if command -v certbot >/dev/null 2>&1; then
+    if [[ ! -f $STATE_DIR/shared-tls/source ]] && command -v certbot >/dev/null 2>&1; then
         cert_dir="$STATE_DIR/nginx-certbot"
         if [[ ${ENABLE_SELFSTEAL:-no} == yes && ${SELFSTEAL_SERVER:-} == nginx ]] &&
            [[ -d $cert_dir/config/renewal ]]; then
@@ -1064,7 +1077,7 @@ audit_live() {
         gemini_ip=$(curl -q --noproxy '' --socks5-hostname "127.0.0.1:$port" -sS --connect-timeout 6 --max-time 10 \
             'https://api.ipify.org' 2>/dev/null || :)
         if [[ -n $gemini_ip ]]; then info "IP выхода Psiphon · $gemini_ip."; fi
-        psiphon_check_gemini "$port" || result=1
+        psiphon_check_gemini || result=1
     else
         info 'Psiphon не настроен. Проверка Gemini пропущена.'
     fi
@@ -1095,6 +1108,12 @@ check_dns() {
         fi
     fi
     NODE_DOMAIN=$(check_node_domain "$domain") || return
+    if [[ -r $STATE_DIR/shared-tls/source && $(< "$STATE_DIR/shared-tls/source") == "$NODE_DOMAIN "* ]]; then
+        timeout 12s getent ahostsv4 "$NODE_DOMAIN" >/dev/null ||
+            { fail 'Не найден IPv4 главного сервера общего TLS.'; return 1; }
+        info "Для $NODE_DOMAIN найден IPv4. Совпадение с адресом дополнительного сервера не требуется."
+        return 0
+    fi
     _selfsteal_validate_domain report
 }
 
@@ -1124,6 +1143,11 @@ dispatch() (
             case "$target" in
                 status) [[ $# == 2 ]] || return 2; psiphon_status; return ;;
                 check) [[ $# == 2 ]] || return 2; psiphon_check_gemini; return ;;
+                outbound)
+                    [[ $# == 2 ]] || return 2
+                    [[ $(_psiphon_transport) == tun ]] || { fail 'Сначала включите Psiphon 1.9 с TUN.'; return 1; }
+                    psiphon_outbound
+                    return ;;
                 profile) psiphon_profile "${@:3}"; return ;;
                 profile-merge) psiphon_profile_merge "${@:3}"; return ;;
             esac
@@ -1154,6 +1178,7 @@ dispatch_locked() {
             [[ $# == 1 || ( $# == 2 && $target == node-only ) ]] || return 2
             install_wizard "$target"
             ;;
+        tls) [[ $# -le 3 ]] || return 2; shared_tls "${@:2}" ;;
         selfsteal)
             [[ $# -le 2 ]] || return 2
             if [[ -e $CONFIG_DIR/node.json ]]; then add_selfsteal "$target"; else standalone_selfsteal "$target"; fi
@@ -1185,14 +1210,30 @@ dispatch_locked() {
         backup) [[ $# == 1 ]] || return 2; create_backup ;;
         restore) [[ $# == 2 ]] || return 2; do_restore "$target" ;;
         auto-updates) [[ $# -le 2 ]] || return 2; auto_update_configure "$target" ;;
-        psiphon) [[ $# == 1 ]] || return 2; psiphon_configure ;;
+        psiphon)
+            case $target in
+                1.9)
+                    [[ $# == 2 || ( $# == 3 && $3 == tun ) ]] || return 2
+                    if ! psiphon_is_managed && _psiphon_existing_install; then
+                        fail 'Сторонняя установка Psiphon не изменена.'
+                        return 1
+                    fi
+                    psiphon_configure ;;
+                '') psiphon_configure ;;
+                *) return 2 ;;
+            esac ;;
         rollback) release_rollback ;;
         update)
             case "$target" in
                 tool) [[ $# -le 3 ]] || return 2; release_update "${3-}" ;;
                 node) [[ $# == 2 ]] || return 2; update_node force ;;
                 all) [[ $# == 2 ]] || return 2; update_all manual ;;
-                psiphon) [[ $# == 2 ]] || return 2; psiphon_update_action ;;
+                psiphon)
+                    if [[ ${3:-} == 1.9 && ( $# == 3 || ( $# == 4 && $4 == tun ) ) ]]; then
+                        psiphon_is_managed || { fail 'Для обновления 1.9 нужна управляемая установка Psiphon.'; return 1; }
+                        psiphon_update_action
+                    elif [[ $# == 2 ]]; then psiphon_update_action
+                    else return 2; fi ;;
                 packages) [[ $# -le 3 ]] || return 2; update_system_packages "${3-}" ;;
                 traffic-guard)
                     [[ $# == 2 ]] || return 2

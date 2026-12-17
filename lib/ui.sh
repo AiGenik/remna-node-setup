@@ -493,14 +493,15 @@ MENU_ACTIONS=(
     'components|5|Отключить или включить IPv6|ipv6'
     'components|6|TrafficGuard (защита от сканеров)|update traffic-guard'
     'components|7|Восстановить автозапуск защиты (UFW/TG)|security boot'
+    'components|8|Общий TLS-сертификат для self-steal|tls'
     'diagnostics|1|Проверка связи от панели к ноде|preflight'
     'diagnostics|2|Статус ноды и компонентов|status'
     'diagnostics|3|Проверка портов, служб и автозапуска|doctor'
     'diagnostics|4|Живой тест: Gemini, YouTube и Certbot|audit'
     'diagnostics|5|Проверить DNS домена|dns'
     'diagnostics|6|Логи ноды|logs'
-    'psiphon|1|Проверить ответ Gemini через Psiphon|psiphon check'
-    'psiphon|2|Сменить IP или регион Psiphon|psiphon connection'
+    'psiphon|1|Штатная проверка Gemini|psiphon check'
+    'psiphon|2|Состояние Psiphon|psiphon status'
     'psiphon|3|Установка и настройка Psiphon|psiphon'
     'psiphon|4|Шаблон Gemini для Remnawave (профиль)|psiphon profile'
     'psiphon|5|Шаблон Psiphon для Gemini и российских сайтов|psiphon profile --ru'
@@ -664,8 +665,7 @@ show_menu() {
         result=0
         pause_mode=
         case "$page:$action" in
-            'psiphon:psiphon check') psiphon_check_menu || result=$? ;;
-            'psiphon:psiphon connection') psiphon_connection_menu || result=$? ;;
+            'psiphon:psiphon check'|'psiphon:psiphon status') dispatch "${command[@]}" || result=$? ;;
             node:install|'node:install node-only'|components:*|psiphon:*|'updates:update node')
                 pause_mode=main
                 _ui_dispatch_install "${command[@]}" || result=$?
@@ -688,7 +688,7 @@ show_menu() {
                 ui_restart_menu
                 return
             fi
-        elif [[ ! $result =~ ^(3|5|21|22|23)$ || ${command[0]} != psiphon ]]; then
+        elif [[ $action != 'psiphon check' ]]; then
             warn 'Команда завершилась с ошибкой.'
         fi
         if [[ -n ${SSH_MENU_TICKET:-} ]] && network_ssh_ticket_matches "$(pending_id)" "$SSH_MENU_TICKET"; then

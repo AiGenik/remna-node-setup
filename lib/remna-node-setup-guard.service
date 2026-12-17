@@ -1,0 +1,13 @@
+# Managed by remna-node-setup
+[Unit]
+Description=Refresh managed TrafficGuard lists
+Wants=network-online.target
+After=network-online.target ufw.service
+ConditionPathExists=/var/lib/remna-node-setup/traffic-guard/version
+ConditionPathExists=/opt/remna-node-setup/current/lib/remna-node-setup-guard.service
+
+[Service]
+Type=oneshot
+UMask=0077
+TimeoutStartSec=30min
+ExecStart=/usr/local/bin/remna-node-setup __guard-refresh

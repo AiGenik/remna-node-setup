@@ -79,7 +79,9 @@ load_host_settings
 [[ $ENABLE_BBR == yes && $DISABLE_IPV6 == no && -z $SSH_PORT && -z $NODE_PORT && -z $PANEL_IPS ]]
 [[ $(< "$CONFIG_DIR/scope") == 'config bbr' ]]
 
-standalone_ipv6 disable
+if SSH_CONNECTION='2001:db8::1 36363 2001:db8::2 22' standalone_ipv6 disable 2>/dev/null; then exit 1; fi
+[[ $(< "$CONFIG_DIR/scope") == 'config bbr' ]]
+SSH_CONNECTION='192.0.2.1 36363 192.0.2.2 22' standalone_ipv6 disable
 load_host_settings
 [[ $DISABLE_IPV6 == yes ]]
 [[ $(< "$CONFIG_DIR/scope") == 'config ipv6' ]]

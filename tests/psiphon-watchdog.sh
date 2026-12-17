@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2317,SC2329 # The installer calls these fixture functions.
 set -euo pipefail
 
 PROJECT_DIR=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
@@ -20,142 +21,162 @@ _psiphon_watchdog_dir="$fixture/libexec"
 _psiphon_watchdog_dropin="$fixture/systemd/55-gemini-failover.conf"
 _psiphon_watchdog_timer_dropin="$fixture/systemd-timer/55-gemini-failover.conf"
 _psiphon_watchdog_lock="$fixture/watchdog.lock"
-_psiphon_install_paths=("$_psiphon_environment" "$_psiphon_watchdog_dir/watchdog"
+_psiphon_watchdog_state="$fixture/watchdog.state"
+_psiphon_tun_tool="$fixture/libexec/tun"
+_psiphon_config_dir="$fixture/config"
+_psiphon_upstream_watchdog="$fixture/upstream/watchdog"
+_psiphon_gemini_check="$fixture/upstream/gemini-check"
+_psiphon_advance_region="$fixture/upstream/advance-region"
+_psiphon_install_paths=("$_psiphon_environment" "$_psiphon_watchdog_dir/watchdog" "$_psiphon_tun_tool"
     "$_psiphon_watchdog_dir/gemini-check" "$_psiphon_watchdog_dropin" "$_psiphon_watchdog_timer_dropin")
-export WATCHDOG_TEST_TRACE="$fixture/trace"
-current_path=/usr/local/sbin/vps-psiphon-watchdog
-foreign=no
-generation=1
-touch "$WATCHDOG_TEST_TRACE"
 
+# Optionally compare the actual offline release, without executing its installer.
+if [[ -n ${1:-} ]]; then
+    [[ $(_psiphon_digest "$1") == "$PSIPHON_INSTALLER_SHA256" ]]
+    _psiphon_adapt_installer "$1" "$fixture/adapted"
+    bash -n "$fixture/adapted"
+    python3 - "$1" "$fixture/adapted" "$fixture/upstream" <<'PY'
+from pathlib import Path
+import re
+import sys
+before, after, out = map(Path, sys.argv[1:])
+out.mkdir()
+for name in ("watchdog", "gemini-check", "advance-region"):
+    pattern = rf'^put "/usr/local/sbin/\$P-{name}" <<\x27([A-Za-z0-9]+)\x27\n(.*?)^\1\n'
+    original, adapted = [re.findall(pattern, p.read_text(), re.M | re.S) for p in (before, after)]
+    assert len(original) == 1 and original == adapted
+    target = out / name
+    target.write_text(original[0][1].replace("@P@", "vps-psiphon"))
+    target.chmod(0o700)
+PY
+    _psiphon_native_files
+    echo 'Original vps-psiphon 1.9 watchdog, gemini-check and advance-region verified'
+else
+    _psiphon_native_files() { :; }
+fi
+
+# Isolate every write and network operation. Never use a host tunnel during rollback.
+mkdir -p "$fixture/project/lib"
+cp "$PROJECT_DIR/lib/psiphon-native.bash" "$PROJECT_DIR/lib/psiphon-status.py" "$fixture/project/lib/"
+PROJECT_DIR=$fixture/project
+printf '#!/bin/sh\nexit 0\n' > "$PROJECT_DIR/lib/psiphon-tun.bash"
+export TEST_ENV=$_psiphon_environment TEST_TRACE=$fixture/trace
+touch "$TEST_TRACE"
 systemctl() {
     case "$*" in
+        'show -p DropInPaths --value '*) return 0 ;;
+        'show -p Unit --value vps-psiphon-watchdog.timer') echo vps-psiphon-watchdog.service ;;
+        'show -p ExecStart --value vps-psiphon.service') echo '{ path=/usr/local/sbin/vps-psiphon-run ; }' ;;
         'show -p ExecStart --value vps-psiphon-watchdog.service')
-            if [[ $foreign == no && -s $_psiphon_watchdog_dropin ]]; then
-                current_path="$_psiphon_watchdog_dir/watchdog"
-            fi
-            printf '{ path=%s ; }\n' "$current_path" ;;
-        'is-active --quiet vps-psiphon.service') return 0 ;;
-        daemon-reload) printf 'reload\n' >> "$WATCHDOG_TEST_TRACE" ;;
+            if [[ -s $_psiphon_watchdog_dropin ]]; then
+                printf '{ path=%s ; }\n' "$_psiphon_watchdog_dir/watchdog"
+            else
+                printf '{ path=%s ; }\n' "$_psiphon_upstream_watchdog"
+            fi ;;
+        'show -p LoadState --value '*) echo loaded ;;
+        daemon-reload) echo reload >> "$TEST_TRACE" ;;
         'enable --now vps-psiphon-watchdog.timer')
-            [[ -x $_psiphon_watchdog_dir/watchdog && -s $_psiphon_watchdog_dropin &&
-                -s $_psiphon_watchdog_timer_dropin ]] || return 1
+            [[ -x $_psiphon_watchdog_dir/watchdog && ! -e $_psiphon_watchdog_dir/gemini-check &&
+                -s $_psiphon_watchdog_dropin && -s $_psiphon_watchdog_timer_dropin ]] || return 1
             touch "$fixture/timer-active"
-            printf 'enable timer\n' >> "$WATCHDOG_TEST_TRACE" ;;
-        'restart vps-psiphon-watchdog.timer') printf 'restart timer\n' >> "$WATCHDOG_TEST_TRACE" ;;
+            echo enabled >> "$TEST_TRACE" ;;
         'is-active --quiet vps-psiphon-watchdog.timer'|'is-enabled --quiet vps-psiphon-watchdog.timer')
             [[ -e $fixture/timer-active ]] ;;
+        'stop vps-psiphon-watchdog.timer') rm -f "$fixture/timer-active" ;;
+        'stop '*|'disable '*) : ;;
         *) printf 'Unexpected systemctl arguments %s\n' "$*" >&2; return 1 ;;
     esac
 }
+active() {
+    if [[ $1 == "$_psiphon_timer" && ! -e $fixture/timer-active ]]; then echo no; else echo yes; fi
+}
+enabled() { active "$1"; }
+restore_service() {
+    if [[ $1 == "$_psiphon_timer" && $2 == yes ]]; then touch "$fixture/timer-active"; fi
+}
 _psiphon_docker_ready() { :; }
 storage_guard() { [[ $1 == backup || $1 == image && ${disk_full:-no} == no ]]; }
-_psiphon_verify_config() { :; }
+_psiphon_verify_config() { [[ $(_psiphon_env_region) == "${1%%,*}" && $2 == 1081 && $3 == "$PSIPHON_IMAGE" ]]; }
 _psiphon_socks_ready() { :; }
 _psiphon_tunnel_connected() { :; }
 _psiphon_existing_install() { return 1; }
-active() { if [[ $1 == "$_psiphon_timer" && -e $fixture/timer-active ]]; then printf 'yes\n'; else printf 'no\n'; fi; }
-enabled() { printf 'no\n'; }
 ss() { :; }
+ui_install_checkpoint() { :; }
+_node_docker() { return 1; }
+curl() { [[ $* == *'--interface 10.9.1.2 '* && ${tun_down:-no} == no ]]; }
 psiphon_is_managed() { [[ -s $fixture/psiphon.json ]]; }
-psiphon_check_gemini() { :; }
-_psiphon_build_watchdog() {
-    printf '#!/usr/bin/env bash\n# generation %s\n' "$generation" > "$1/watchdog"
-    printf '#!/usr/bin/env bash\n' > "$1/gemini-check"
-}
-_psiphon_prepare_source() {
-    cat > "$1/install.sh" <<'INSTALL'
+_psiphon_download_installer() { :; }
+_psiphon_adapt_installer() {
+    cat > "$2" <<'INSTALL'
 set -eu
-case " $* " in *' --no-watchdog '*) ;; *) exit 1 ;; esac
-printf 'install upstream\n' >> "$WATCHDOG_TEST_TRACE"
+[[ $1 == --region && $3 == --socks-port && $4 == 1081 && $* == *' --bind-loopback '* &&
+   $* == *' --impersonate-gemini '* && $* == *' --no-http '* && $* != *--no-watchdog* ]]
+echo install >> "$TEST_TRACE"
+pool=''
+if [[ $2 == *,* ]]; then pool=${2//,/ }; fi
+deny=RU
+if [[ ${!#} == 'RU BY' ]]; then deny='RU BY'; fi
+printf "EGRESS_REGION=%s\nREGION_POOL='%s'\nDENY_REGIONS='%s'\nREMNA_TUN=1\nIMPERSONATE_GEMINI=1\n" \
+    "${2%%,*}" "$pool" "$deny" > "$TEST_ENV"
 INSTALL
-    printf '1.3.1\t0123456789012345678901234567890123456789\t%s\n' "$PSIPHON_IMAGE"
 }
 
-if disk_full=yes _psiphon_install US 1080 configure; then exit 1; fi
-[[ ! -s $WATCHDOG_TEST_TRACE && ! -e $fixture/psiphon.json ]]
-_psiphon_install US 1080 configure
-diff -u <(printf 'install upstream\nreload\nenable timer\n') "$WATCHDOG_TEST_TRACE"
-[[ -x $_psiphon_watchdog_dir/watchdog && -x $_psiphon_watchdog_dir/gemini-check ]]
+if disk_full=yes _psiphon_install NL 1081; then exit 1; fi
+[[ ! -s $TEST_TRACE && ! -e $fixture/psiphon.json ]]
+if tun_down=yes _psiphon_install NL 1081 >/dev/null 2>&1; then exit 1; fi
+[[ ! -e $_psiphon_environment && ! -e $fixture/psiphon.json && ! -e $fixture/timer-active ]]
+: > "$TEST_TRACE"
+_psiphon_install "$_psiphon_default_region_pool" 1081
+diff -u <(printf 'install\nreload\nenabled\n') "$TEST_TRACE"
+grep -Fxq "REGION_POOL='NL DE CA FR US SE GB'" "$_psiphon_environment"
 grep -Fxq 'OnActiveSec=60s' "$_psiphon_watchdog_timer_dropin"
 grep -Fxq 'OnUnitInactiveSec=60s' "$_psiphon_watchdog_timer_dropin"
+cmp "$PROJECT_DIR/lib/psiphon-native.bash" "$_psiphon_watchdog_dir/watchdog"
+jq -e '.version=="1.9" and .port==1081' "$fixture/psiphon.json" >/dev/null
 
-# A binary no-op upgrade still provisions the new policy on an existing node.
-rm -- "$_psiphon_watchdog_timer_dropin"
-: > "$WATCHDOG_TEST_TRACE"
-generation=2
-_psiphon_install US 1080 update
-[[ $(< "$WATCHDOG_TEST_TRACE") == $'reload\nrestart timer' ]]
-grep -Fq 'generation 2' "$_psiphon_watchdog_dir/watchdog"
-: > "$WATCHDOG_TEST_TRACE"
-_psiphon_install US 1080 update
-[[ ! -s $WATCHDOG_TEST_TRACE ]]
-
-# A foreign unit override causes restoration of the previous policy.
-foreign=yes
-generation=3
-if _psiphon_install_watchdog 2>/dev/null; then exit 1; fi
-grep -Fq 'generation 2' "$_psiphon_watchdog_dir/watchdog"
-grep -Fxq "ExecStart=$_psiphon_watchdog_dir/watchdog" "$_psiphon_watchdog_dropin"
-grep -Fxq 'OnUnitInactiveSec=60s' "$_psiphon_watchdog_timer_dropin"
-printf '%s\n' 'Проверены установка, обновление без переустановки Psiphon и откат watchdog.'
-
-(
-    _psiphon_watchdog_state="$fixture/watchdog.state"
-    _node_docker() {
-        [[ $* == 'container inspect --format {{.State.StartedAt}} vps-psiphon' ]] || return 1
-        printf 'start-1\n'
-    }
-    now=$(date +%s)
-    cat > "$_psiphon_watchdog_state" <<STATE
-report_version=1
-tunnel=start-1
-last_attempt=$now
-last_success=$((now - 700))
-outcome=exhausted
-failure_class=gemini-refused
-retry_count=2
-STATE
-    foreign=yes
-    psiphon_status_json | jq -e '.application == "unknown" and .retries == null' >/dev/null
-    foreign=no
-    psiphon_status_json | jq -e '
-        .local == "healthy" and .application == "failed" and .timer == "healthy" and
-        .status == "failed" and .reason == "retries_exhausted" and .retries == 2
-    ' >/dev/null
-    if psiphon_status > "$fixture/status" 2>&1; then exit 1; fi
-    grep -Fq 'Попытки исчерпаны' "$fixture/status"
-    sed -i -e 's/outcome=exhausted/outcome=healthy/' -e 's/retry_count=2/retry_count=0/' \
-        -e 's/failure_class=.*/failure_class=none/' -e "s/last_success=.*/last_success=$now/" "$_psiphon_watchdog_state"
-    psiphon_status_json | jq -e '.status == "healthy" and .application == "healthy"' >/dev/null
-    (
-        psiphon_is_managed() { return 1; }
-        _psiphon_existing_install() { return 0; }
-        _psiphon_env_port() { echo 1080; }
-        psiphon_status_json | jq -e '.managed == false and .application == "healthy" and .status == "healthy"' >/dev/null
-        foreign=yes
-        psiphon_status_json | jq -e '.application == "unknown" and .last_attempt == null' >/dev/null
-    )
-    rm "$fixture/timer-active"
-    psiphon_status_json | jq -e '.timer == "failed" and .status == "degraded" and .local == "healthy"' >/dev/null
-)
-
-# shellcheck source=lib/psiphon-profile.sh
-source "$PROJECT_DIR/lib/psiphon-profile.sh"
-psiphon_outbound() {
-    printf '%s\n' '{"tag":"psiphon-out","protocol":"socks","settings":{"address":"127.0.0.1","port":1080}}'
+# An upstream rotation must not cause another installation.
+sed -i 's/^EGRESS_REGION=NL/EGRESS_REGION=DE/' "$_psiphon_environment"
+: > "$TEST_TRACE"
+psiphon_update
+[[ ! -s $TEST_TRACE ]]
+psiphon_status_json | jq -e '.region == "DE" and .mode == "list" and .transport == "tun" and .timer == "healthy"' >/dev/null
+# Foreign changes are protected.
+echo foreign >> "$_psiphon_watchdog_dir/watchdog"
+if psiphon_update 2>/dev/null; then exit 1; fi
+[[ ! -s $TEST_TRACE ]]
+# Present a recognized legacy pair, without storing old implementations.
+printf 'legacy watcher' > "$_psiphon_watchdog_dir/watchdog"
+printf 'legacy probe' > "$_psiphon_watchdog_dir/gemini-check"
+_psiphon_digest() {
+    local sum
+    case $(cat "$1") in
+        'legacy watcher') echo cda44bf42a14262206b99ef6575b2df8f9b614057d1af30cb020fcf80439869f ;;
+        'legacy probe') echo 8f40e220375e3ea4084422db55be22f639a8e19575e89f372112b1df96f2ae96 ;;
+        'previous TUN launcher') echo 138b6df9bc4798a848106d472b3023f521b9b9dc0aac8331f844b086f253aec4 ;;
+        'previous TUN copy') echo d3eb08bef38f2ad220b443c73dcbac222589b79128dfb16a2d701814e76558f7 ;;
+        *) sum=$(sha256sum < "$1") && echo "${sum%% *}" ;;
+    esac
 }
-profile=$(psiphon_profile all --ru --google-sorry)
-jq -e '
-    .routing.rules[0].ruleTag == "youtube-direct" and
-    any(.routing.rules[]; .ruleTag == "ru-psiphon-tcp-domain") and
-    any(.routing.rules[]; .ruleTag == "google-sorry-psiphon-tcp" and .outboundTag == "psiphon-out" and
-        .domain == ["full:www.google.com", "full:google.com"]) and
-    any(.routing.rules[]; .ruleTag == "google-sorry-block-quic" and .network == "udp" and .port == "443")
-' <<< "$profile" >/dev/null
-[[ $(psiphon_profile_merge all --ru <<< "$profile") == "$profile" ]]
-profile=$(jq '
-    .outbounds += [{protocol:"blackhole",tag:"BLOCK"}] |
-    (.routing.rules[] | select(.ruleTag == "google-sorry-block-quic") | .outboundTag) = "BLOCK"
-' <<< "$profile")
-[[ $(psiphon_profile_merge all --ru --google-sorry <<< "$profile") == "$profile" ]]
+printf '{"version":"1.3","port":1081,"region":"DE","commit":"old","image":"old"}\n' > "$fixture/psiphon.json"
+printf "EGRESS_REGION=DE\nREGION_POOL='NL DE SE'\nDENY_REGIONS='RU BY'\n" > "$_psiphon_environment"
+echo previous > "$_psiphon_watchdog_state"
+cp "$_psiphon_environment" "$fixture/old-env"
+if tun_down=yes psiphon_update >/dev/null 2>&1; then exit 1; fi
+cmp "$fixture/old-env" "$_psiphon_environment"
+[[ $(< "$_psiphon_watchdog_state") == previous ]]
+[[ -e $fixture/timer-active && -s $_psiphon_watchdog_dir/gemini-check ]]
+jq -e '.version == "1.3"' "$fixture/psiphon.json" >/dev/null
+psiphon_update
+grep -Fxq "REGION_POOL='DE CA FR US SE GB NL'" "$_psiphon_environment"
+grep -Fxq "DENY_REGIONS='RU BY'" "$_psiphon_environment"
+[[ ! -e $_psiphon_watchdog_dir/gemini-check && -e $fixture/timer-active ]]
+jq -e '.version=="1.9" and .port==1081' "$fixture/psiphon.json" >/dev/null
+[[ ! -e $_psiphon_watchdog_state ]]
+# Refresh an earlier 1.9 TUN build in place, without changing its IP or timer.
+: > "$TEST_TRACE"
+printf 'previous TUN launcher' > "$_psiphon_watchdog_dir/watchdog"
+printf 'previous TUN copy' > "$_psiphon_watchdog_dir/gemini-check"
+psiphon_update
+[[ $(< "$TEST_TRACE") == reload && ! -e $_psiphon_watchdog_dir/gemini-check ]]
+cmp "$PROJECT_DIR/lib/psiphon-native.bash" "$_psiphon_watchdog_dir/watchdog"
+echo 'TUN installation, 1.3 migration, native timer, idempotency and rollback OK'

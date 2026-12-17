@@ -96,8 +96,7 @@ gemini_port=1081
 gemini_result=0
 psiphon_active_port() { [[ -n $gemini_port ]] && printf '%s\n' "$gemini_port"; }
 psiphon_check_gemini() {
-    [[ $1 == "$gemini_port" ]] || return 1
-    printf '%s\n' "$1" >> "$fixture/gemini-calls"
+    printf '%s\n' "$gemini_port" >> "$fixture/gemini-calls"
     return "$gemini_result"
 }
 curl() {

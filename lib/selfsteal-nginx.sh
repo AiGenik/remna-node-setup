@@ -58,10 +58,14 @@ _nginx_selfsteal_render_config() {
     local mode=$1 domain=${NODE_DOMAIN%.} redirect_host listen_v6=''
     local cert_dir=$STATE_DIR/nginx-certbot/config/live/$domain
     redirect_host=$(selfsteal_redirect_host) || return
-    if _selfsteal_ipv6_enabled; then
-        listen_v6=$'\n    listen [::]:80;'
-    fi
-    cat <<EOF_NGINX
+    if [[ -f $STATE_DIR/shared-tls/source ]]; then
+        cert_dir=$STATE_DIR/shared-tls/live/$domain
+        printf '%s\n' "$_selfsteal_marker"
+    else
+        if _selfsteal_ipv6_enabled; then
+            listen_v6=$'\n    listen [::]:80;'
+        fi
+        cat <<EOF_NGINX
 $_selfsteal_marker
 server {
     listen 80;${listen_v6}
@@ -87,6 +91,7 @@ server {
     return 444;
 }
 EOF_NGINX
+    fi
     if [[ $mode == tls ]]; then
         cat <<EOF_NGINX
 
@@ -165,6 +170,13 @@ _nginx_selfsteal_certbot() (
 _nginx_selfsteal_enable_renewal() {
     local domain=${NODE_DOMAIN%.} directory=$STATE_DIR/nginx-certbot stage
     stage=$(mktemp -d /etc/systemd/system/.remna-certbot.XXXXXX) || return 1
+    local calendar='*-*-* 00,12:00:00' delay=60m command
+    command="/usr/bin/certbot --config-dir \"$directory/config\" --work-dir \"$directory/work\" --logs-dir \"$directory/logs\" renew --cert-name \"$domain\" --quiet --deploy-hook \"/usr/bin/systemctl reload nginx.service\""
+    if [[ -f $STATE_DIR/shared-tls/source ]]; then
+        command='/usr/local/bin/remna-node-setup tls sync'
+        calendar='*-*-* *:00,15,30,45:00'
+        delay=0
+    fi
     if ! cat > "$stage/service" <<EOF_SERVICE
 $_selfsteal_marker
 [Unit]
@@ -176,8 +188,8 @@ ConditionPathExists=$_nginx_selfsteal_config
 
 [Service]
 Type=oneshot
-UMask=0022
-ExecStart=/usr/bin/certbot --config-dir "$directory/config" --work-dir "$directory/work" --logs-dir "$directory/logs" renew --cert-name "$domain" --quiet --deploy-hook "/usr/bin/systemctl reload nginx.service"
+UMask=0077
+ExecStart=$command
 EOF_SERVICE
     then
         rm -rf -- "$stage"
@@ -189,8 +201,8 @@ $_selfsteal_marker
 Description=Renewal schedule for the Remna Node Setup HTTPS certificate
 
 [Timer]
-OnCalendar=*-*-* 00,12:00:00
-RandomizedDelaySec=60m
+OnCalendar=$calendar
+RandomizedDelaySec=$delay
 Persistent=true
 
 [Install]

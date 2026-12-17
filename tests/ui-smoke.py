@@ -87,6 +87,7 @@ bbr_apply() { printf 'TEST-BBR\n'; }
 bbr_active() { return 0; }
 psiphon_is_managed() { return 1; }
 _psiphon_existing_install() { return 1; }
+_psiphon_prepare_tun() { :; }
 _psiphon_default_port() { printf '1080\n'; }
 _psiphon_install() {
     [[ ( -f $STATE_DIR/node-applied || $EXPECTED_MODE == host-only ) && $1 == NL && $2 == 1081 ]] || return 1
@@ -307,7 +308,7 @@ with Terminal(node_version="3.4.5") as terminal:
     terminal.enter("n")
     terminal.expect("Настроить Gemini через Psiphon? [Y/n]")
     terminal.enter("y")
-    terminal.expect("Регион Psiphon (auto или код страны, например NL, DE, SE) → [auto]")
+    terminal.expect("Регион Psiphon (auto, одна страна NL или автосмена по списку NL,DE,SE) → [NL,DE,CA,FR,US,SE,GB]")
     terminal.enter("nl")
     terminal.expect("Локальный порт SOCKS5 → [1080]")
     terminal.enter("1081")
@@ -334,7 +335,7 @@ with Terminal(node_version="3.4.5") as terminal:
     assert "Версия ноды · 3.4.5" in without_ansi(screen)
     assert KEY_MARKER.encode() not in screen
     assert b"3333" in screen and b"nginx" in screen and b"9443/tcp 2443/udp" in screen
-    assert b"Psiphon (NL)" in screen and b"127.0.0.1:1081" in screen
+    assert b"Psiphon 1.9 (NL)" in screen and b"127.0.0.1:1081" in screen
     assert termios.tcgetattr(terminal.fd)[3] & termios.ECHO
     terminal.enter("y")
     screen = terminal.expect("Enter — вернуться в меню")
@@ -555,7 +556,7 @@ with Terminal(rows=18, columns=42, pending=True) as terminal:
     for path, label in (
         (("1", "3"), "[ 1] Self-steal"),
         (("1", "4"), "[ 4] Живой тест"),
-        (("2",), "[ 2] Сменить IP или регион Psiphon"),
+        (("2",), "[ 2] Состояние Psiphon"),
         (("3",), "[ 5] Обновить TrafficGuard"),
         (("4",), "[ 3] Подтвердить сетевые настройки"),
     ):

@@ -4,7 +4,7 @@ SNAPSHOT_CONFIG=("$CONFIG_DIR/node.json" "$CONFIG_DIR/host.json" "$CONFIG_DIR/vp
 SNAPSHOT_NODE=("$NODE_DIR/compose.yaml" /etc/logrotate.d/remna-node-setup /etc/logrotate.d/remna-node-setup-node)
 SNAPSHOT_CADDY=(/etc/caddy/Caddyfile /var/www/remna-node-setup/index.html
     /var/www/remna-node-setup/robots.txt /var/www/remna-node-setup/favicon.svg)
-SNAPSHOT_NGINX=(/etc/nginx/conf.d/remna-node-setup.conf /etc/nginx/sites-enabled/default
+SNAPSHOT_NGINX=("$STATE_DIR/shared-tls" /etc/nginx/conf.d/remna-node-setup.conf /etc/nginx/sites-enabled/default
     /etc/systemd/system/remna-node-setup-certbot.service /etc/systemd/system/remna-node-setup-certbot.timer)
 SELFSTEAL_UNITS=(caddy.service nginx.service remna-node-setup-certbot.timer)
 SNAPSHOT_NETWORK=(/etc/ufw /etc/default/ufw /etc/fail2ban/jail.d/remna-node-setup.local
@@ -50,7 +50,7 @@ path_restore() {
             # Missing optional files may never have been part of that snapshot.
             if [[ ! -f $dir/paths ]]; then
                 case $path in
-                    "$CONFIG_DIR/host.json"|"$CONFIG_DIR/vpn-port.json"|/etc/nginx/sites-enabled/default|\
+                    "$STATE_DIR/shared-tls"|"$CONFIG_DIR/host.json"|"$CONFIG_DIR/vpn-port.json"|/etc/nginx/sites-enabled/default|\
                     /var/www/remna-node-setup/robots.txt|/var/www/remna-node-setup/favicon.svg) continue ;;
                 esac
             fi
@@ -173,6 +173,7 @@ restore_selfsteal_files() {
     if [[ -r $dir/nginx.active ]] || _selfsteal_nginx_owned_config; then
         restore_nginx=yes
         for unit in remna-node-setup-certbot.timer remna-node-setup-certbot.service; do
+            if [[ $unit == remna-node-setup-certbot.service && ${TLS_SYNC_WORKER:-no} == yes ]]; then continue; fi
             if [[ $(active "$unit") == yes ]]; then systemctl stop "$unit" || errors=1; fi
         done
     fi

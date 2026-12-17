@@ -82,5 +82,8 @@ doctor_summary() {
         (if .reboot.required then "Требуется перезагрузка · " + (.reboot.reason // "reboot-required") +
             " " + (.reboot.packages | join(" ")) else empty end)
     ' <<< "$report" || return 1
+    if jq -e '.checks.psiphon.local' <<< "$report" >/dev/null; then
+        jq '.checks.psiphon' <<< "$report" | _psiphon_summary
+    fi
     return "$result"
 }

@@ -51,6 +51,26 @@ update_guard_automatic() {
     run_change network --verified-network update_guard_verified "$stage" "$before"
 }
 
+traffic_guard_daily() (
+    local stage
+    [[ -s $STATE_DIR/traffic-guard/version ]] || return 0
+    if [[ -e $CONFIG_DIR/node.json ]]; then load_config || return
+    else load_host_settings || return; fi
+    [[ $ENABLE_TRAFFIC_GUARD == yes ]] || return 0
+    if [[ -z $ADMIN_IPS || ( -n $NODE_PORT && -z $PANEL_IPS ) ]] || ! traffic_guard_firewall_active; then
+        fail 'Для обновления базы проверьте защиту и доверенные адреса SSH и панели.'
+        return 1
+    fi
+    stage=$(mktemp -d "$STATE_DIR/.daily-guard.XXXXXX") || return
+    trap 'rm -rf -- "$stage"' EXIT
+    traffic_guard_prepare "$stage" lists || return
+    if update_guard_needs_apply "$stage"; then
+        update_guard_automatic "$stage"
+    else
+        info 'Все три списка TrafficGuard актуальны.'
+    fi
+)
+
 update_guard_needs_apply() {
     [[ -f $1/traffic-guard ]] || ! traffic_guard_verify "$1" 2>/dev/null
 }

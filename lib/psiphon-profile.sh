@@ -120,11 +120,11 @@ psiphon_show_profile() {
     fragment=$(_psiphon_profile_build all "$2" "$1") || return
     ui_section 'Вставьте эти объекты в outbounds'
     info '  Переиспользуйте имеющийся прямой outbound. Сохраните его тег в правиле youtube-direct.'
-    info '  Если psiphon-out уже есть, обновите его адрес и порт по шаблону.'
+    info '  Если psiphon-out уже есть, замените его целиком по шаблону.'
     jq '.outbounds' <<< "$fragment" || return
     ui_section 'Вставьте эти правила в routing.rules'
     info '  Поставьте их перед общим правилом. Обновите одноимённые правила и сохраните порядок шаблона.'
-    info '  В общем профиле включите Psiphon с тем же портом на каждой ноде.'
+    info '  В общем профиле все ноды должны поддерживать выбранный выход. Для одной ноды используйте отдельный профиль.'
     jq '.routing.rules' <<< "$fragment"
 }
 
@@ -177,6 +177,8 @@ psiphon_profile_merge() {
             ([.outbounds[] | select(.tag == $new.tag)]) as $found
             | if ($found | length) == 0 then .outbounds += [$new]
               elif $new.tag == $dtag then .
+              elif $new.tag == "psiphon-out" and $new.protocol == "freedom" and $found != [$new]
+                then error("Конфликт psiphon-out. Для TUN замените выход в отдельном профиле ноды.")
               elif $found != [$new] and (
                 ($found | length) > 1 or $found[0].protocol != $new.protocol or
                 ($new.protocol == "socks" and

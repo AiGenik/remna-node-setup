@@ -29,6 +29,7 @@ guard_matches=no
 fingerprint=before
 load_config() {
     NODE_PORT=3000
+    PANEL_IPS=${TEST_PANEL_IP-198.51.100.10}
     ENABLE_TRAFFIC_GUARD=yes
     ADMIN_IPS=192.0.2.7
 }
@@ -70,6 +71,12 @@ run_change() {
     "$@"
 }
 
+traffic_guard_daily
+diff -u <(printf '%s\n' network local-verification traffic-guard) "$trace"
+: > "$trace"
+if TEST_PANEL_IP='' traffic_guard_daily 2>/dev/null; then exit 1; fi
+guard_matches=yes traffic_guard_daily >/dev/null
+[[ ! -s $trace ]]
 apply_combined_updates manual 0 >/dev/null
 diff -u <(printf '%s\n' node-if-needed psiphon network packages-all traffic-guard) "$trace"
 : > "$trace"

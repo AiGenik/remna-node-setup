@@ -63,6 +63,7 @@ version_get() { echo 1.0.0; }
 ui_menu_status() { :; }
 psiphon_is_managed() { return 1; }
 _psiphon_existing_install() { return 1; }
+_psiphon_prepare_tun() { :; }
 _psiphon_default_port() { echo 1080; }
 release_install_main() {
     release_acquire_lock nowait || return

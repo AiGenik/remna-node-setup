@@ -205,6 +205,8 @@ def diagnose(args, probes):
     if web:
         checks[web] = check(service(web + ".service"))
         cert_dir = Path(state) / "nginx-certbot/config/live" if owned == "yes" else None
+        if cert_dir and (Path(state) / "shared-tls/source").is_file():
+            cert_dir = Path(state) / "shared-tls/live"
         if web == "nginx":
             timer = "remna-node-setup-certbot.timer" if cert_dir else "certbot.timer"
             checks["renewal"] = check(service(timer) if run("systemctl", "is-enabled", timer) == "enabled" else "failed")

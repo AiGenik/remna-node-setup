@@ -32,11 +32,11 @@ def existing(path):
     return path
 
 
-def docker_root():
+def docker_root(timeout=5):
     try:
         root = subprocess.check_output(
             ["docker", "--host", "unix:///var/run/docker.sock", "info", "--format", "{{.DockerRootDir}}"],
-            stderr=subprocess.DEVNULL, text=True, timeout=5).strip()
+            stderr=subprocess.DEVNULL, text=True, timeout=timeout).strip()
         if root.startswith("/") and Path(root).is_dir():
             return root
     except (OSError, subprocess.SubprocessError):
@@ -86,7 +86,8 @@ def report(state, backup, config, docker):
 def guard(config, action, *args):
     limits = thresholds(config)
     if action == "image":
-        targets = [docker_root()]
+        # On a busy fresh VPS, docker info can take longer than a status probe.
+        targets = [docker_root(timeout=30)]
         if Path("/var/lib/containerd").is_dir():
             targets.append("/var/lib/containerd")
         reserve, files = limits["image_mib"] * MIB, 0

@@ -79,8 +79,17 @@ _selfsteal_caddy_preflight() {
 selfsteal_preflight() {
     local port listening service pid stock_pid='' allowed
     local -a ports=(80 8443) owned_units=() own_listeners=()
-    _selfsteal_validate_domain quiet || return 1
-    if [[ ${1:-} != managed ]] && _selfsteal_external_matches; then return 0; fi
+    if [[ ${1:-} == replica ]]; then
+        valid_domain "$NODE_DOMAIN" && [[ $SELFSTEAL_SERVER == nginx ]] || return 1
+        ports=(8443)
+    else
+        if [[ -f $STATE_DIR/shared-tls/source && -z ${TLS_LOCAL:-} ]]; then
+            fail 'Используется общий сертификат. Для смены режима выберите [1] → [3] → [8].'
+            return 1
+        fi
+        _selfsteal_validate_domain quiet || return 1
+        if [[ ${1:-} != managed ]] && _selfsteal_external_matches; then return 0; fi
+    fi
     if [[ $SELFSTEAL_SERVER == caddy ]]; then
         _selfsteal_caddy_preflight || return 1
         ports+=(2019)
@@ -313,6 +322,10 @@ _selfsteal_disable_unit() {
 }
 
 selfsteal_apply() {
+    if [[ -n ${TLS_LOCAL:-} && -f $STATE_DIR/shared-tls/source ]]; then
+        _selfsteal_disable_unit remna-node-setup-certbot.timer || return
+        rm -rf -- "$STATE_DIR/shared-tls" || return
+    fi
     if _selfsteal_external_matches; then
         _selfsteal_validate_domain quiet || return 1
         info "Используется действующий HTTPS для $NODE_DOMAIN из $_SELFSTEAL_EXT_CONFIG."
@@ -344,6 +357,7 @@ selfsteal_verify() {
 selfsteal_refresh_redirect() {
     local domain=${NODE_DOMAIN%.} cert_dir
     cert_dir=$STATE_DIR/nginx-certbot/config/live/$domain
+    if [[ -f $STATE_DIR/shared-tls/source ]]; then cert_dir=$STATE_DIR/shared-tls/live/$domain; fi
     if _selfsteal_external_matches; then
         warn "Проверьте HTTPS-перенаправление на $(selfsteal_redirect_host) во внешнем $_SELFSTEAL_EXT_CONFIG."
         return 0
@@ -395,6 +409,10 @@ selfsteal_status() {
     else
         warn "Self-steal: $name или доверенный сертификат для ${NODE_DOMAIN:-домена} недоступен."
         return 1
+    fi
+    if [[ -f $STATE_DIR/shared-tls/source ]]; then
+        info 'Общий сертификат Nginx. Сверка с главным сервером каждые 15 минут.'
+        _shared_tls verify "$NODE_DOMAIN" "$STATE_DIR/shared-tls/live/$NODE_DOMAIN" || return
     fi
     if [[ ${SELFSTEAL_SERVER:-} == nginx ]] && ! nginx_selfsteal_renewal_active; then
         fail 'Таймер продления сертификата Nginx не работает.'

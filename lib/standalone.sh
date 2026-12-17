@@ -135,7 +135,7 @@ standalone_security() {
         security_preflight || return
         info "  UFW разрешит SSH на порту $SSH_PORT. Для остальных входящих соединений применяется запрет по умолчанию."
         if [[ -n $VPN_PORTS ]]; then info "  Публичные порты — $VPN_PORTS."; fi
-        if [[ $ENABLE_SELFSTEAL == yes ]]; then info '  TCP 80 останется доступен для сертификата.'; fi
+        if [[ $ENABLE_SELFSTEAL == yes && ! -f $STATE_DIR/shared-tls/source ]]; then info '  TCP 80 останется доступен для сертификата.'; fi
         consent=$(yes_no '  Включить UFW и Fail2Ban?' n) || return
         [[ $consent == yes ]] || return 0
     else
@@ -218,7 +218,9 @@ standalone_selfsteal() {
         NODE_DOMAIN=$_SELFSTEAL_EXT_DOMAIN
         SELFSTEAL_SERVER=$_SELFSTEAL_EXT_SERVER
     fi
-    if [[ -z $NODE_DOMAIN || ${UI_INTERACTIVE:-no} == yes ]]; then
+    if [[ -n ${TLS_LOCAL:-} ]]; then
+        NODE_DOMAIN=$TLS_LOCAL
+    elif [[ -z $NODE_DOMAIN || ${UI_INTERACTIVE:-no} == yes ]]; then
         info '  Домен должен указывать на публичный IP этого VPS. Для Cloudflare используйте DNS only.'
         NODE_DOMAIN=$(wizard_input 'Домен self-steal' "$NODE_DOMAIN" check_node_domain) || return
     fi

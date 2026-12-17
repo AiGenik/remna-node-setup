@@ -31,6 +31,8 @@ cat > "$fixture/asset" <<'BINARY'
 #!/usr/bin/env bash
 set -euo pipefail
 [[ $1 == full && $2 == --urls && $3 == https://raw.githubusercontent.com/* ]]
+[[ $# == 7 && $4 == --urls && $5 == "${3%/*}/government_networks.list" &&
+   $6 == --urls && $7 == "${3%/*}/skipa.list" ]]
 printf '%s\n' "$3" >> "$TG_APPLY_LOG"
 cp -- "$TG_EXPECTED_RULES" "$TG_RUNNING_RULES"
 BINARY
@@ -49,7 +51,9 @@ write_release() {
 write_list() {
     local blob size
     printf '%s\n' "$1" > "$fixture/list-content"
-    cp -- "$fixture/list-content" "$TG_EXPECTED_RULES"
+    printf '# Список\n198.51.100.128/25\n' > "$fixture/government_networks"
+    printf '198.51.100.128/25\n2001:db8:2::/48\n' > "$fixture/skipa"
+    printf '%s\n' "$1" '198.51.100.128/25' '2001:db8:2::/48' | LC_ALL=C sort -u > "$TG_EXPECTED_RULES"
     raw_url="https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/$commit/public/antiscanner.list"
     size=$(wc -c < "$fixture/list-content" | tr -d '[:space:]')
     blob=$( { printf 'blob %s\0' "$size"; cat "$fixture/list-content"; } | sha1sum)
@@ -57,6 +61,14 @@ write_list() {
     jq -n --arg url "$raw_url" --arg sha "${blob%% *}" --argjson size "$size" '
         {type: "file", path: "public/antiscanner.list", download_url: $url, size: $size, sha: $sha}
     ' > "$fixture/list-metadata"
+    local name
+    for name in government_networks skipa; do
+        size=$(wc -c < "$fixture/$name" | tr -d '[:space:]')
+        blob=$( { printf 'blob %s\0' "$size"; cat "$fixture/$name"; } | sha1sum)
+        jq -n --arg name "$name" --arg url "${raw_url%/*}/$name.list" --arg sha "${blob%% *}" --argjson size "$size" '
+            {type:"file",path:("public/"+$name+".list"),download_url:$url,size:$size,sha:$sha}
+        ' > "$fixture/$name.json"
+    done
 }
 
 # Override network and firewall operations. No host rules or installed binaries are used.
@@ -69,10 +81,14 @@ traffic_guard_download() {
         "$release_url")
             [[ $network_failure == no ]] || return 1
             cp -- "$fixture/release-content" "$2" ;;
-        "$list_api/commits?path=public%2Fantiscanner.list&per_page=1")
+        "$list_api/commits?path=public&per_page=1")
             cp -- "$fixture/commits-content" "$2" ;;
         "$list_api/contents/public/antiscanner.list?ref=$commit")
             cp -- "$fixture/list-metadata" "$2" ;;
+        "$list_api/contents/public/government_networks.list?ref=$commit") cp "$fixture/government_networks.json" "$2" ;;
+        "$list_api/contents/public/skipa.list?ref=$commit") cp "$fixture/skipa.json" "$2" ;;
+        "${raw_url%/*}/government_networks.list") cp "$fixture/government_networks" "$2" ;;
+        "${raw_url%/*}/skipa.list") cp "$fixture/skipa" "$2" ;;
         "$raw_url") cp -- "$fixture/list-content" "$2" ;;
         "$asset_url") cp -- "$fixture/asset" "$2" ;;
         *) printf 'Unexpected download %s\n' "$1" >&2; return 1 ;;
@@ -109,6 +125,10 @@ traffic_guard_prepare "$stage"
 traffic_guard_apply "$stage"
 [[ $(< "$installed/version") == 0.0.6 && $(< "$installed/list-commit") == "$commit" ]]
 [[ $(< "$TG_APPLY_LOG") == "$raw_url" ]]
+network_failure=yes
+traffic_guard_prepare "$stage" lists
+[[ ! -e $stage/traffic-guard ]]
+network_failure=no
 
 traffic_guard_prepare "$stage"
 traffic_guard_apply "$stage"
@@ -142,7 +162,13 @@ reject_update() {
     [[ ! -f $stage/refs && $(wc -l < "$TG_APPLY_LOG") -eq 2 ]]
 }
 
-printf '%s\n' '203.0.113.1/32' > "$fixture/list-content"
+printf 'broken\n' > "$fixture/skipa"
+reject_update
+write_list '203.0.113.0/24'
+printf 'broken\n' > "$fixture/government_networks"
+reject_update
+write_list '203.0.113.0/24'
+printf '%s\n' '203.0.113.1/32'  > "$fixture/list-content"
 reject_update
 write_list '192.0.2.0/24'
 reject_update

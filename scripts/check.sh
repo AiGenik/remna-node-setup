@@ -2,12 +2,13 @@
 set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-shell_files=(i remna-node-setup remna-ssh install.sh lib/*.sh scripts/*.sh tests/*.sh)
+shell_files=(i remna-node-setup remna-ssh install.sh lib/*.sh lib/psiphon-*.bash scripts/*.sh tests/*.sh)
 for file in "${shell_files[@]}"; do bash -n "$file"; done
 shellcheck -x "${shell_files[@]}"
 ./remna-node-setup --self-test
 ./tests/ssh-settings.sh
 ./tests/selfsteal-settings.sh
+python3 -B tests/shared-tls.py
 ./tests/standalone-settings.sh
 ./tests/legacy-compat.sh
 python3 -B tests/firewall.py
@@ -21,10 +22,8 @@ python3 tests/panel-launcher.py
 python3 tests/ui-smoke.py
 python3 tests/menu-session.py
 bash tests/menu-upgrade-matrix.sh
-bash tests/psiphon-reconnect.sh
-bash tests/psiphon-captcha.sh
+bash tests/psiphon-tun.sh
 bash tests/psiphon-watchdog.sh
-python3 tests/psiphon-watchdog.py
 python3 tests/splash.py
 ./tests/release-smoke.sh
 

@@ -207,6 +207,19 @@ JSON
     [[ $(< "$fixture/plugin") == docker-compose-plugin ]]
 )
 
+(
+    # A slow first boot reached the listening socket on the 58th check.
+    attempts=0
+    node_verify() { attempts=$((attempts + 1)); (( attempts == 58 )); }
+    sleep() { SECONDS=$((SECONDS + 1)); }
+    _node_wait_ready
+    [[ $attempts == 58 ]]
+    attempts=0
+    node_verify() { attempts=$((attempts + 1)); return 1; }
+    if _node_wait_ready 2>/dev/null; then exit 1; fi
+    (( attempts > 100 && attempts <= 120 ))
+)
+
 previous="remnawave/node:9.2.0@sha256:$amd64"
 _node_render_compose "$previous"
 jq '.services.remnanode.volumes = ["node-data:/var/log/remna"] |

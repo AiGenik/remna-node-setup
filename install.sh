@@ -353,9 +353,40 @@ release_set_link() (
     mv -Tf -- "$temporary/link" "$link"
 )
 
+release_guard_units() {
+    local unit=remna-node-setup-guard suffix file source changed=no
+    [[ $RELEASE_ROOT == /opt/remna-node-setup ]] || return 0
+    source=$RELEASE_ROOT/current/lib
+    for suffix in service timer; do
+        file=/etc/systemd/system/$unit.$suffix
+        if [[ -L $file ]] || { [[ -e $file ]] && ! grep -Fxq '# Managed by remna-node-setup' "$file"; }; then
+            release_error "Сторонний файл $file оставлен без изменений."
+            return 1
+        fi
+    done
+    if [[ ! -f $source/$unit.timer ]]; then
+        if [[ -f /etc/systemd/system/$unit.timer ]]; then
+            systemctl disable --now "$unit.timer" &&
+                rm -f -- "/etc/systemd/system/$unit.timer" "/etc/systemd/system/$unit.service" &&
+                systemctl daemon-reload || return 1
+        fi
+        return 0
+    fi
+    for suffix in service timer; do
+        file=/etc/systemd/system/$unit.$suffix
+        if ! cmp -s -- "$source/$unit.$suffix" "$file"; then
+            install -m 0644 -- "$source/$unit.$suffix" "$file" || return 1
+            changed=yes
+        fi
+    done
+    if [[ $changed == yes ]]; then systemctl daemon-reload || return 1; fi
+    systemctl enable --now "$unit.timer"
+}
+
 release_doctor_unit() {
     local unit=remna-node-setup-doctor.service file source
     [[ $RELEASE_ROOT == /opt/remna-node-setup ]] || return 0
+    release_guard_units || return 1
     file=/etc/systemd/system/$unit
     source=$RELEASE_ROOT/current/lib/$unit
     if [[ -e $file || -L $file ]]; then

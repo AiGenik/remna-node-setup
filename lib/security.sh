@@ -520,7 +520,7 @@ security_apply() {
     if [[ $change_default == yes ]]; then ufw default deny incoming || return 1; fi
     if [[ -n ${NODE_PORT:-} ]]; then security_set_panel_access "$external_rules" || return; fi
     security_allow_vpn_ports "$vpn_ports" || return 1
-    if [[ ${ENABLE_SELFSTEAL:-no} == yes ]]; then
+    if [[ ${ENABLE_SELFSTEAL:-no} == yes && ! -f $STATE_DIR/shared-tls/source ]]; then
         security_allow_acme || return 1
     fi
 
@@ -787,6 +787,15 @@ bbr_status() {
     [[ -n $device ]] || return 0
     current=$(tc qdisc show dev "$device" 2>/dev/null | awk '$4 == "root" {print $2}') || return 0
     if [[ -n $current ]]; then info "Текущая очередь $device — $current"; fi
+}
+
+ipv6_check_ssh() {
+    local server
+    read -r _ _ server _ <<< "$(ssh_context)" || return
+    if [[ $server == *:* && $server != ::ffff:*.* ]]; then
+        fail 'Сейчас SSH работает через IPv6. Для отключения IPv6 войдите через IPv4 или консоль хостинга.'
+        return 1
+    fi
 }
 
 ipv6_apply() {
