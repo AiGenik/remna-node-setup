@@ -343,13 +343,15 @@ with Terminal(node_version="3.4.5") as terminal:
     assert "TEST-APPLIED" in progress and "1 / 6" in progress and "6 / 6" in progress
     assert "›  Docker и образ ноды" in progress and "›  Контейнер Remnawave" in progress
     finished = without_ansi(screen.split(CLEAR)[-1])
+    assert MENU_LEAVE in screen
     assert 1 <= finished.count("✓") <= 2 and "Установка завершена" in finished
     assert "Вставьте эти объекты в outbounds" in finished and '"sendThrough": "10.9.1.2"' in finished
     assert "Вставьте эти правила в routing.rules" in finished
     assert "geosite:category-ru" in finished and "geoip:ru" in finished
     assert "Сеть ждёт подтверждения SSH" in finished
     terminal.enter()
-    terminal.expect("Номер пункта →")
+    reopened = terminal.expect("Номер пункта →")
+    assert MENU_ENTER in reopened
     terminal.enter("q")
     assert terminal.process.wait(timeout=5) == 0
 

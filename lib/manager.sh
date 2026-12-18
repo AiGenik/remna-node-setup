@@ -559,6 +559,9 @@ install_wizard() {
         fi
         ui_install_progress "$UI_PROGRESS_DONE"
     fi
+    if [[ $gemini == yes ]] && declare -F ui_ensure_scrollable >/dev/null; then
+        ui_ensure_scrollable
+    fi
     printf '\n'
     ui_section 'Установка завершена'
     if [[ $install_guard == yes ]]; then traffic_guard_status; fi

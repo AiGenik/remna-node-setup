@@ -579,6 +579,7 @@ MENU_ACTIONS=(
 
 ui_enter_menu_screen() {
     local enter_screen leave_screen
+    UI_MENU_SCREEN_ENTER=
     UI_MENU_SCREEN_EXIT=
     trap ui_menu_exit EXIT
     if [[ $UI_CLEAR == yes ]]; then
@@ -593,12 +594,36 @@ ui_enter_menu_screen() {
             esac
         fi
         if [[ -n $enter_screen && -n $leave_screen ]]; then
+            UI_MENU_SCREEN_ENTER=$enter_screen
             UI_MENU_SCREEN_EXIT=$leave_screen
             trap 'exit 130' INT
             trap 'exit 143' TERM
             trap 'exit 129' HUP
             printf '%s' "$enter_screen"
         fi
+    fi
+}
+
+ui_reenter_menu_screen() {
+    if [[ -n ${UI_MENU_SCREEN_ENTER:-} && -z ${UI_MENU_SCREEN_EXIT:-} ]]; then
+        if [[ $UI_MENU_SCREEN_ENTER == $'\033[?1049h' ]]; then
+            UI_MENU_SCREEN_EXIT=$'\033[?1049l'
+        else
+            UI_MENU_SCREEN_EXIT=$(tput rmcup 2>/dev/null) || UI_MENU_SCREEN_EXIT=$'\033[?1049l'
+        fi
+        printf '%s' "$UI_MENU_SCREEN_ENTER"
+    fi
+}
+
+ui_ensure_scrollable() {
+    # Alternate screen buffers drop lines that scroll past the top edge.
+    # Switch back to the main screen before printing long copyable output.
+    if [[ -n ${UI_MENU_SCREEN_EXIT:-} ]]; then
+        printf '%s\n' "$UI_MENU_SCREEN_EXIT"
+        if [[ -n ${UI_MENU_SCROLL_FLAG:-} ]]; then
+            printf '1\n' > "$UI_MENU_SCROLL_FLAG" 2>/dev/null || :
+        fi
+        UI_MENU_SCREEN_EXIT=
     fi
 }
 
@@ -610,6 +635,11 @@ ui_leave_menu_screen() {
 }
 
 ui_menu_exit() {
+    if [[ -n ${UI_MENU_SCROLL_FLAG:-} ]]; then
+        if [[ -s $UI_MENU_SCROLL_FLAG ]]; then UI_MENU_SCREEN_EXIT=; fi
+        rm -f -- "$UI_MENU_SCROLL_FLAG" 2>/dev/null || :
+        UI_MENU_SCROLL_FLAG=
+    fi
     ui_leave_menu_screen
     if ! ui_menu_session_current; then
         # Drop a partially typed line before returning the terminal to the calling shell.
@@ -655,6 +685,7 @@ show_menu() {
     local notice_color=${UI_OK:-$UI_BOLD} result pause_mode
     local -a command=()
     while ui_menu_session_current; do
+        ui_reenter_menu_screen
         back=main
         parent='Меню'
         case "$page" in
@@ -713,6 +744,11 @@ show_menu() {
                 ui_pause 'вернуться в меню' || return 0
                 continue
                 ;;
+            'psiphon profile'|'psiphon profile --ru'|logs|doctor|audit)
+                ui_ensure_scrollable
+                ui_layout
+                _ui_render_header_box "$UI_EYE_FRAME" "${labels[$choice]}" "$title"
+                ;;
             *) ui_screen "${labels[$choice]}" "$title" ;;
         esac
 
@@ -731,11 +767,20 @@ show_menu() {
         fi
         result=0
         pause_mode=
+        UI_MENU_SCROLL_FLAG=
+        if [[ -n ${UI_MENU_SCREEN_EXIT:-} ]] && [[ $action == install || $action == psiphon ]]; then
+            UI_MENU_SCROLL_FLAG=$(mktemp) || UI_MENU_SCROLL_FLAG=
+        fi
         case "$page:$action" in
             'psiphon:psiphon check'|'psiphon:psiphon status') dispatch "${command[@]}" || result=$? ;;
             node:install|'node:install node-only'|components:*|psiphon:*|'updates:update node')
                 pause_mode=main
                 _ui_dispatch_install "${command[@]}" || result=$?
+                if [[ -n ${UI_MENU_SCROLL_FLAG:-} ]]; then
+                    if [[ -s $UI_MENU_SCROLL_FLAG ]]; then UI_MENU_SCREEN_EXIT=; fi
+                    rm -f -- "$UI_MENU_SCROLL_FLAG"
+                    UI_MENU_SCROLL_FLAG=
+                fi
                 if (( result == 130 )); then
                     page=main
                     if [[ $action == 'update node' ]]; then
@@ -749,6 +794,11 @@ show_menu() {
                 ;;
             *) dispatch "${command[@]}" || result=$? ;;
         esac
+        if [[ -n ${UI_MENU_SCROLL_FLAG:-} ]]; then
+            if [[ -s $UI_MENU_SCROLL_FLAG ]]; then UI_MENU_SCREEN_EXIT=; fi
+            rm -f -- "$UI_MENU_SCROLL_FLAG"
+            UI_MENU_SCROLL_FLAG=
+        fi
         ui_menu_session_current || return 0
         if (( result == 0 )); then
             if [[ $action == 'update tool' || $action == 'rollback tool' ]]; then

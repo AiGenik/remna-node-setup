@@ -118,6 +118,7 @@ psiphon_choose_ru() {
 psiphon_show_profile() {
     local fragment
     fragment=$(_psiphon_profile_build all "$2" "$1") || return
+    if declare -F ui_ensure_scrollable >/dev/null; then ui_ensure_scrollable; fi
     ui_section 'Вставьте эти объекты в outbounds'
     info '  Переиспользуйте имеющийся прямой outbound. Сохраните его тег в правиле youtube-direct.'
     info '  Если psiphon-out уже есть, замените его целиком по шаблону.'
