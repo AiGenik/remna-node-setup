@@ -53,7 +53,30 @@ has_scope() { [[ " $1 " == *" $2 "* ]]; }
 release_wait_for_apt() { :; }
 security_ufw_active() { return 1; }
 _node_owned_config() { return 1; }
-_node_external_inspect() { return 1; }
+_node_external_inspect() {
+    if [[ ${TEST_EXTERNAL_NODE:-no} == yes ]]; then
+        _NODE_EXT_STATUS=running
+        _NODE_EXT_PORT=3333
+        _NODE_EXT_COMPOSE=/home/ubuntu/remnanode/docker-compose.yml
+        _NODE_EXT_DIR=/home/ubuntu/remnanode
+        return 0
+    fi
+    return 1
+}
+_node_external_read_secret() {
+    if [[ ${TEST_EXTERNAL_NODE:-no} == yes ]]; then
+        printf '%s\n' "$TEST_KEY"
+        return 0
+    fi
+    return 1
+}
+security_ufw_panel_ips_for_port() {
+    if [[ ${TEST_EXTERNAL_NODE:-no} == yes && $1 == 3333 ]]; then
+        printf '192.0.2.25\n'
+        return 0
+    fi
+    return 1
+}
 get_admin_ip() { ADMIN_IP=198.51.100.8; }
 detect_ssh_port() { printf '2202\n'; }
 security_detect_vpn_ports() { printf '9443/tcp\n'; }
@@ -92,7 +115,7 @@ _psiphon_default_port() { printf '1081\n'; }
 _psiphon_transport() { echo tun; }
 _psiphon_tun_tool=/bin/true
 _psiphon_install() {
-    [[ ( -f $STATE_DIR/node-applied || $EXPECTED_MODE == host-only ) && $1 == NL && $2 == 1081 ]] || return 1
+    [[ ( -f $STATE_DIR/node-applied || $EXPECTED_MODE == host-only ) && $1 == NL && $2 == 0 ]] || return 1
     printf 'TEST-PSIPHON\n'
     [[ ${FAIL_PSIPHON:-no} != yes ]]
 }
@@ -174,7 +197,7 @@ fi
 
 class Terminal:
     def __init__(self, mode="full", fail_image=False, rows=24, columns=80, pending=False, no_color=False,
-                 panel_host="", slow_image=False, term="xterm-256color", node_version=""):
+                 panel_host="", slow_image=False, term="xterm-256color", node_version="", external_node=False):
         self.mode = mode
         self.fail_image = fail_image
         self.rows = rows
@@ -185,6 +208,7 @@ class Terminal:
         self.slow_image = slow_image
         self.term = term
         self.node_version = node_version
+        self.external_node = external_node
 
     def __enter__(self):
         self.fd, slave = pty.openpty()
@@ -193,6 +217,7 @@ class Terminal:
         env = {**ENV, "TERM": self.term, "EXPECTED_WEBSERVER": "nginx", "EXPECTED_MODE": self.mode,
                "EXPECTED_DOMAIN": "node.example.com" if self.mode == "full" else "",
                "EXPECTED_NODE_VERSION": self.node_version,
+               "TEST_EXTERNAL_NODE": "yes" if self.external_node else "no",
                "FAIL_IMAGE": "yes" if self.fail_image else "no",
                "TEST_PENDING": "yes" if self.pending else "no", "TEST_PANEL_HOST": self.panel_host,
                "TEST_SLOW_IMAGE": "yes" if self.slow_image else "no"}
@@ -335,7 +360,7 @@ with Terminal(node_version="3.4.5") as terminal:
     assert "Версия ноды · 3.4.5" in without_ansi(screen)
     assert KEY_MARKER.encode() not in screen
     assert b"3333" in screen and b"nginx" in screen and b"9443/tcp 2443/udp" in screen
-    assert b"Psiphon 1.9 (NL)" in screen and b"TUN 10.9.1.2" in screen and b"127.0.0.1:1081" not in screen
+    assert b"Psiphon 2.1 (NL)" in screen and b"TUN 10.9.1.2" in screen and b"127.0.0.1:1081" not in screen
     assert termios.tcgetattr(terminal.fd)[3] & termios.ECHO
     terminal.enter("y")
     screen = terminal.expect("Enter — вернуться в меню")
@@ -660,4 +685,54 @@ with Terminal(term="dumb") as terminal:
     terminal.enter("q")
     assert terminal.process.wait(timeout=5) == 0
 
-print("Проверены мастер и отдельная проверка портов, Gemini, прогресс и перезапуск меню.")
+with Terminal(mode="full", external_node=True) as terminal:
+    terminal.expect("Номер пункта →")
+    terminal.open_menu("1")
+    terminal.enter("1")
+    terminal.expect("Перевести существующую ноду под управление Remna Node Setup (рекомендуется)? [Y/n]")
+    terminal.enter()
+    terminal.expect("Настроить входящие порты UFW и защиту SSH через Fail2Ban? [Y/n]")
+    terminal.enter()
+    terminal.expect("NODE_PORT из панели → [3333]")
+    terminal.enter()
+    terminal.expect("SECRET_KEY [Enter — взять из текущей ноды] → ")
+    terminal.wait_for_hidden_input()
+    terminal.enter()
+    terminal.expect("Настроить self-steal для REALITY (веб-сервер + Certbot)? [Y/n]")
+    terminal.enter("y")
+    terminal.expect("Домен self-steal →")
+    terminal.enter("node.example.com")
+    terminal.expect("Веб-сервер → [1]")
+    terminal.enter()
+    terminal.expect("Включить BBR и fq? [Y/n]")
+    terminal.enter("n")
+    terminal.expect("Отключить IPv6 на сервере? [Y/n]")
+    terminal.enter("n")
+    terminal.expect("Включить TrafficGuard (против сканеров)? [Y/n]")
+    terminal.enter("n")
+    terminal.expect("Настроить Gemini через Psiphon? [Y/n]")
+    terminal.enter("n")
+    terminal.expect("Включить ночные автообновления (04:00)? [Y/n]")
+    terminal.enter("n")
+    terminal.expect("Порт SSH → [2202]")
+    terminal.enter()
+    terminal.expect("IP панели → [192.0.2.25]")
+    terminal.enter()
+    terminal.expect("Входящие порты VPN → [9443/tcp]")
+    terminal.enter("9443/tcp 2443/udp")
+    terminal.expect("Показать команду для ручной проверки? [y/N]")
+    terminal.enter()
+    terminal.expect("Версия Remnawave Node (latest или тег X.Y.Z) → [latest]")
+    terminal.enter()
+    screen = without_ansi(terminal.expect("Начать установку? [Y/n]"))
+    assert "перевод внешней ноды под управление Remna Node Setup" in screen
+    assert KEY_MARKER not in screen
+    terminal.enter("y")
+    screen = without_ansi(terminal.expect("Enter — вернуться в меню"))
+    assert "TEST-APPLIED" in screen
+    terminal.enter()
+    terminal.expect("Номер пункта →")
+    terminal.enter("q")
+    assert terminal.process.wait(timeout=5) == 0
+
+print("Проверены мастер и отдельная проверка портов, Gemini, автоперенос внешней ноды, прогресс и перезапуск меню.")

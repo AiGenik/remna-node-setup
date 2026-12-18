@@ -64,9 +64,11 @@ detect_ssh_port() {
 }
 
 ask_secret() {
-    local answer prompt='  SECRET_KEY из панели → '
+    local fallback_secret=${1:-} answer prompt='  SECRET_KEY из панели → '
     if [[ -s $NODE_SECRET ]]; then
         prompt='  SECRET_KEY [Enter — оставить текущий] → '
+    elif [[ -n $fallback_secret ]]; then
+        prompt='  SECRET_KEY [Enter — взять из текущей ноды] → '
     fi
     while true; do
         if [[ -t 0 && -t 2 ]]; then
@@ -78,6 +80,11 @@ ask_secret() {
         fi
         ui_install_input "$answer" || return
         answer=$(compose_value "$answer" SECRET_KEY) || return
+        if [[ -z $answer && ! -s $NODE_SECRET && -n $fallback_secret ]]; then
+            # shellcheck disable=SC2034 # Used by save_secret in common.sh.
+            NEW_NODE_SECRET=$fallback_secret
+            return 0
+        fi
         if [[ $answer != *[[:space:]]* && ( -n $answer || -s $NODE_SECRET ) ]]; then
             # shellcheck disable=SC2034 # Used by save_secret in common.sh.
             NEW_NODE_SECRET=$answer
@@ -263,20 +270,28 @@ install_wizard() {
     local UI_INSTALL_TITLE='Установка ноды'
     local UI_PROGRESS_DONE=0
     local -a UI_INSTALL_PHASES=() selected_components=()
-    local external_node=no
+    local external_node=no ADOPT_EXTERNAL_NODE=no ext_secret=''
     if ! _node_owned_config && _node_external_inspect; then
         external_node=yes
         info "Найдена внешняя нода (${_NODE_EXT_COMPOSE:-контейнер remnanode})."
         if [[ $mode == node-only ]]; then
             if [[ $UI_INTERACTIVE == yes ]]; then
-                consent=$(yes_no '  Пересоздать ноду с настройками исходного Compose?' n) || return
-                [[ $consent == yes ]] || return 0
+                consent=$(yes_no '  Перевести внешнюю ноду под управление Remna Node Setup (рекомендуется)?' y) || return
+                if [[ $consent == yes ]]; then
+                    ADOPT_EXTERNAL_NODE=yes
+                else
+                    consent=$(yes_no '  Пересоздать ноду с настройками исходного Compose?' n) || return
+                    [[ $consent == yes ]] || return 0
+                    node_external_update reinstall
+                    return
+                fi
+            else
+                node_external_update reinstall
+                return
             fi
-            node_external_update reinstall
-            return
+        else
+            ADOPT_EXTERNAL_NODE=yes
         fi
-        install_node=no
-        info 'Существующая нода сохранена. Отдельная переустановка доступна в пункте «Только нода».'
     fi
     if [[ $mode == full ]]; then
         steps=6
@@ -285,7 +300,13 @@ install_wizard() {
         if [[ $UI_INTERACTIVE == yes ]]; then
             ui_section 'Состав установки'
             ui_install_exit_hint
-            if [[ $external_node == no ]]; then
+            if [[ $external_node == yes ]]; then
+                install_node=$(yes_no '  Перевести существующую ноду под управление Remna Node Setup (рекомендуется)?' y) || return
+                if [[ $install_node == no ]]; then
+                    ADOPT_EXTERNAL_NODE=no
+                    info '  Существующая нода сохранена без переноса.'
+                fi
+            else
                 install_node=$(yes_no '  Установить или настроить ноду Remnawave (требуется Docker)?' y) || return
             fi
             install_security=$(yes_no '  Настроить входящие порты UFW и защиту SSH через Fail2Ban?' y) || return
@@ -322,15 +343,23 @@ install_wizard() {
         vps_ips=$(python3 "$PROJECT_DIR/lib/selfsteal-dns.py" --public-ips 2>/dev/null) || vps_ips=
         if [[ -n $vps_ips ]]; then info "  IP VPS для карточки ноды · $vps_ips"; fi
         info '  Скопируйте Node Port из Compose.'
-        NODE_PORT=$(wizard_input 'NODE_PORT из панели' "${old_port:-2222}" check_node_port) || return
+        NODE_PORT=$(wizard_input 'NODE_PORT из панели' "${old_port:-${_NODE_EXT_PORT:-2222}}" check_node_port) || return
         if [[ $install_security == no && $ENABLE_SECURITY == yes && $has_node == yes && $NODE_PORT != "$old_port" ]]; then
             fail 'Чтобы сменить служебный порт в управляемом UFW, выберите настройку защиты вместе с нодой.'
             return 1
         fi
 
         ui_step 2 'Ключ подключения' "$steps"
-        info '  Вставьте Secret Key из карточки ноды.'
-        ask_secret || return
+        if [[ $ADOPT_EXTERNAL_NODE == yes && ! -s $NODE_SECRET ]]; then
+            ext_secret=$(_node_external_read_secret 2>/dev/null || :)
+        fi
+        if [[ -n $ext_secret ]]; then
+            info '  Ключ найден в текущей ноде. Нажмите Enter, чтобы оставить его, или вставьте новый.'
+        else
+            info '  Вставьте Secret Key из карточки ноды.'
+        fi
+        ask_secret "$ext_secret" || return
+        ext_secret=''
     fi
 
     if [[ $mode == full ]]; then
@@ -402,7 +431,7 @@ install_wizard() {
             SSH_PORT=$(wizard_input 'Порт SSH' "${detected_port:-22}" check_ssh_port "$detected_port") || return
             ADMIN_IPS=${ADMIN_IPS:-$ADMIN_IP}
             if [[ -n $NODE_PORT ]]; then
-                if [[ -z $PANEL_IPS && $install_node == no ]]; then
+                if [[ -z $PANEL_IPS && ( $install_node == no || $ADOPT_EXTERNAL_NODE == yes ) ]]; then
                     PANEL_IPS=$(security_ufw_panel_ips_for_port "$NODE_PORT" 2>/dev/null || :)
                 fi
                 if [[ -z $PANEL_IPS ]]; then
@@ -493,6 +522,9 @@ install_wizard() {
     fi
     ui_step "$steps" 'Проверка настроек' "$steps"
     if [[ $install_node == yes ]]; then
+        if [[ $ADOPT_EXTERNAL_NODE == yes ]]; then
+            info '  Нода       перевод внешней ноды под управление Remna Node Setup'
+        fi
         info "  Версия ноды · ${NODE_VERSION:-последняя стабильная}"
     fi
     if [[ -n $NODE_DOMAIN ]]; then info "  Адрес      $NODE_DOMAIN"; fi
@@ -507,7 +539,9 @@ install_wizard() {
     fi
     if [[ $gemini == yes ]]; then
         if psiphon_is_managed || ! _psiphon_existing_install; then
-            info "  Gemini     Psiphon 1.9 (${PSIPHON_REGION:-auto}) · TUN 10.9.1.2"
+            info "  Gemini     Psiphon $PSIPHON_UPSTREAM_VERSION (${PSIPHON_REGION:-auto}) · TUN 10.9.1.2"
+        elif _psiphon_packet_only; then
+            info '  Gemini     Внешний Psiphon · TUN 10.9.1.2'
         else
             info "  Gemini     Внешний Psiphon · 127.0.0.1:$PSIPHON_PORT"
         fi
@@ -1127,7 +1161,14 @@ audit_live() {
         fi
     fi
 
-    if port=$(psiphon_active_port); then
+    if declare -F _psiphon_transport >/dev/null && [[ $(_psiphon_transport) == tun ]]; then
+        if _psiphon_tun_check; then
+            gemini_ip=$(curl -q --noproxy '*' -4 --interface 10.9.1.2 -sS --connect-timeout 6 --max-time 10 \
+                'https://api.ipify.org' 2>/dev/null || :)
+            if [[ -n $gemini_ip ]]; then info "IP выхода Psiphon · $gemini_ip."; fi
+        fi
+        psiphon_check_gemini || result=1
+    elif port=$(psiphon_active_port); then
         gemini_ip=$(curl -q --noproxy '' --socks5-hostname "127.0.0.1:$port" -sS --connect-timeout 6 --max-time 10 \
             'https://api.ipify.org' 2>/dev/null || :)
         if [[ -n $gemini_ip ]]; then info "IP выхода Psiphon · $gemini_ip."; fi
@@ -1199,7 +1240,7 @@ dispatch() (
                 check) [[ $# == 2 ]] || return 2; psiphon_check_gemini; return ;;
                 outbound)
                     [[ $# == 2 ]] || return 2
-                    [[ $(_psiphon_transport) == tun ]] || { fail 'Сначала включите Psiphon 1.9 с TUN.'; return 1; }
+                    [[ $(_psiphon_transport) == tun ]] || { fail "Сначала включите Psiphon $PSIPHON_UPSTREAM_VERSION с TUN."; return 1; }
                     psiphon_outbound
                     return ;;
                 profile) psiphon_profile "${@:3}"; return ;;
@@ -1266,7 +1307,7 @@ dispatch_locked() {
         auto-updates) [[ $# -le 2 ]] || return 2; auto_update_configure "$target" ;;
         psiphon)
             case $target in
-                1.9)
+                1.9|2.1)
                     [[ $# == 2 || ( $# == 3 && $3 == tun ) ]] || return 2
                     if ! psiphon_is_managed && _psiphon_existing_install; then
                         fail 'Сторонняя установка Psiphon не изменена.'
@@ -1283,8 +1324,8 @@ dispatch_locked() {
                 node) [[ $# == 2 ]] || return 2; update_node force ;;
                 all) [[ $# == 2 ]] || return 2; update_all manual ;;
                 psiphon)
-                    if [[ ${3:-} == 1.9 && ( $# == 3 || ( $# == 4 && $4 == tun ) ) ]]; then
-                        psiphon_is_managed || { fail 'Для обновления 1.9 нужна управляемая установка Psiphon.'; return 1; }
+                    if [[ ( ${3:-} == 1.9 || ${3:-} == 2.1 ) && ( $# == 3 || ( $# == 4 && $4 == tun ) ) ]]; then
+                        psiphon_is_managed || { fail 'Для обновления нужна управляемая установка Psiphon.'; return 1; }
                         psiphon_update_action
                     elif [[ $# == 2 ]]; then psiphon_update_action
                     else return 2; fi ;;

@@ -42,7 +42,8 @@ chmod 700 "$_psiphon_tun_tool"
     [[ -z $(flock "$STATE_DIR/lock" bash "$program") ]]
     [[ $(bash "$program") == upstream ]]
 )
-psiphon_active_port() { echo 1080; }
+printf 'MODE=packet\nTUN_DEV=vps-psiphon\n' >"$_psiphon_environment"
+psiphon_active_port() { return 1; }
 profile=$(psiphon_profile all)
 outbound=$(dispatch psiphon outbound)
 jq -e --argjson outbound "$outbound" 'any(.outbounds[]; . == $outbound)' <<< "$profile" >/dev/null

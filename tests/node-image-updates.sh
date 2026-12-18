@@ -220,35 +220,144 @@ JSON
     (( attempts > 100 && attempts <= 120 ))
 )
 
-previous="remnawave/node:9.2.0@sha256:$amd64"
-_node_render_compose "$previous"
-jq '.services.remnanode.volumes = ["node-data:/var/log/remna"] |
-    .volumes = {"node-data":{}} | .services.metrics = {image:"example/metrics:1"}' \
-    "$NODE_DIR/compose.yaml" > "$fixture/custom.json"
-mv -- "$fixture/custom.json" "$NODE_DIR/compose.yaml"
-node_preflight() { return 0; }
-storage_guard() { [[ $1 == image ]]; }
-node_prepare_docker() { return 0; }
-_node_wait_ready() { return 0; }
-_node_compose() { return 0; }
-docker() { return 99; }
-_node_docker() {
-    if [[ $1 == image && $2 == inspect ]]; then return 1; fi
-    if [[ $1 == pull && $# == 2 ]]; then printf '%s\n' "$2" >> "$fixture/pulls"; else return 1; fi
-}
+(
+    previous="remnawave/node:9.2.0@sha256:$amd64"
+    _node_render_compose "$previous"
+    jq '.services.remnanode.volumes = ["node-data:/var/log/remna"] |
+        .volumes = {"node-data":{}} | .services.metrics = {image:"example/metrics:1"}' \
+        "$NODE_DIR/compose.yaml" > "$fixture/custom.json"
+    mv -- "$fixture/custom.json" "$NODE_DIR/compose.yaml"
+    node_preflight() { return 0; }
+    storage_guard() { [[ $1 == image ]]; }
+    node_prepare_docker() { return 0; }
+    _node_wait_ready() { return 0; }
+    _node_compose() { return 0; }
+    # shellcheck disable=SC2317,SC2329 # command -v checks the Docker CLI.
+    docker() { return 99; }
+    _node_docker() {
+        if [[ $1 == image && $2 == inspect ]]; then return 1; fi
+        if [[ $1 == pull && $# == 2 ]]; then printf '%s\n' "$2" >> "$fixture/pulls"; else return 1; fi
+    }
 
-NODE_SELECTED_IMAGE=$(node_release_image)
-: > "$fixture/requests"
-node_prepare_image
-node_apply ""
-[[ ! -s $fixture/requests ]]
-[[ $(< "$fixture/pulls") == "$selected" ]]
-[[ $(jq -er '.services.remnanode.image' "$NODE_DIR/compose.yaml") == "$selected" ]]
-jq -e '.services.remnanode.volumes == ["node-data:/var/log/remna"] and .volumes["node-data"] == {} and
-    .services.metrics.image == "example/metrics:1"' "$NODE_DIR/compose.yaml" >/dev/null
+    NODE_SELECTED_IMAGE=$(node_release_image)
+    : > "$fixture/requests"
+    node_prepare_image
+    node_apply ""
+    [[ ! -s $fixture/requests ]]
+    [[ $(< "$fixture/pulls") == "$selected" ]]
+    [[ $(jq -er '.services.remnanode.image' "$NODE_DIR/compose.yaml") == "$selected" ]]
+    jq -e '.services.remnanode.volumes == ["node-data:/var/log/remna"] and .volumes["node-data"] == {} and
+        .services.metrics.image == "example/metrics:1"' "$NODE_DIR/compose.yaml" >/dev/null
 
-_node_render_compose "$previous"
-node_restore_runtime running
-[[ $(tail -n 1 "$fixture/pulls") == "$previous" && ! -s $fixture/requests ]]
+    _node_render_compose "$previous"
+    node_restore_runtime running
+    [[ $(tail -n 1 "$fixture/pulls") == "$previous" && ! -s $fixture/requests ]]
+)
+
+# Auto-adoption of an unmanaged external remnanode container (preflight, handover, rollback, commit).
+(
+    STATE_DIR=$fixture/adopt-state
+    NODE_DIR=$fixture/adopt-node
+    mkdir -p "$STATE_DIR"
+    mock_id=abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789
+    mock_name=/remnanode
+    mock_running=true
+    mock_restart=always
+    mock_removed=no
+    mock_managed_up=no
+    # shellcheck disable=SC2317,SC2329 # command -v checks the Docker CLI.
+    docker() { return 99; }
+    # shellcheck disable=SC2317,SC2329 # Invoked by node_preflight and node_apply.
+    _node_compose_paths() { printf '/opt/remnanode/docker-compose.yml\n'; }
+    # shellcheck disable=SC2317,SC2329 # Invoked by node_preflight.
+    ss() { printf 'LISTEN 0 4096 0.0.0.0:2222 0.0.0.0:* users:(("node",pid=555,fd=7))\n'; }
+    # shellcheck disable=SC2317,SC2329 # Invoked by node_preflight.
+    _node_owns_listeners() { [[ ${foreign_listener:-no} == no ]]; }
+    _node_docker() {
+        case "$1 ${2:-}" in
+            'info ') return 0 ;;
+            'container inspect')
+                local fmt=$4 target=$5
+                if [[ $target == remnanode ]]; then
+                    if [[ $mock_managed_up == yes ]]; then
+                        case "$fmt" in
+                            *'com.docker.compose.project'*) printf '%s\n' "$_node_project" ;;
+                            '{{.Id}}') printf '1111111111111111111111111111111111111111111111111111111111111111\n' ;;
+                            *) return 1 ;;
+                        esac
+                        return 0
+                    fi
+                    [[ $mock_name == /remnanode && $mock_removed == no ]] || return 1
+                    target=$mock_id
+                fi
+                [[ $target == "$mock_id" && $mock_removed == no ]] || return 1
+                case "$fmt" in
+                    *'com.docker.compose.project'*) printf 'external-proj\n' ;;
+                    '{{.Id}}') printf '%s\n' "$mock_id" ;;
+                    '{{.Name}}') printf '%s\n' "$mock_name" ;;
+                    *'RestartPolicy'*) printf '%s\n' "$mock_restart" ;;
+                    '{{.State.Running}}') printf '%s\n' "$mock_running" ;;
+                    *'Config.Env'*) printf 'NODE_PORT=2222\nSECRET_KEY=adopt-secret-42\n' ;;
+                    *) return 1 ;;
+                esac ;;
+            'container update')
+                [[ $3 == --restart=* && $4 == "$mock_id" ]] || return 1
+                mock_restart=${3#--restart=} ;;
+            'container stop')
+                [[ $3 == "$mock_id" ]] || return 1
+                mock_running=false ;;
+            'container start')
+                [[ $3 == "$mock_id" ]] || return 1
+                mock_running=true ;;
+            'container rename')
+                [[ $3 == "$mock_id" ]] || return 1
+                mock_name="/$4" ;;
+            'container rm')
+                if [[ $4 == remnanode ]]; then
+                    mock_managed_up=no
+                elif [[ $4 == "$mock_id" ]]; then
+                    mock_removed=yes
+                else
+                    return 1
+                fi ;;
+            *) return 1 ;;
+        esac
+    }
+    _node_compose() {
+        if [[ $1 == up ]]; then
+            [[ $mock_name == "/remnanode-legacy-${mock_id:0:12}" && $mock_running == false && $mock_restart == no ]] || return 1
+            mock_managed_up=yes
+        fi
+        return 0
+    }
+    [[ $(_node_external_read_secret) == adopt-secret-42 ]]
+    # Without ADOPT_EXTERNAL_NODE=yes, preflight must still reject external /opt/remnanode and containers.
+    if node_preflight 2>/dev/null; then exit 1; fi
+    # With ADOPT_EXTERNAL_NODE=yes, foreign non-remnanode port owner is still rejected.
+    if ADOPT_EXTERNAL_NODE=yes foreign_listener=yes node_preflight 2>/dev/null; then exit 1; fi
+    ADOPT_EXTERNAL_NODE=yes node_preflight
+
+    # Failed startup outside transaction must immediately restore original external container.
+    _node_wait_ready() { return 1; }
+    if ADOPT_EXTERNAL_NODE=yes node_apply "$selected" >/dev/null 2>&1; then exit 1; fi
+    [[ $mock_managed_up == no && $mock_removed == no && $mock_name == /remnanode && $mock_running == true && $mock_restart == always ]]
+    [[ ! -e $STATE_DIR/adopted-node-backup.json ]]
+
+    # Inside transaction, backup stays armed until commit or rollback.
+    rm -rf "$NODE_DIR"
+    _node_wait_ready() { return 0; }
+    REMNA_IN_TRANSACTION=yes ADOPT_EXTERNAL_NODE=yes node_apply "$selected" >/dev/null
+    [[ $mock_managed_up == yes && $mock_removed == no && $mock_name == "/remnanode-legacy-${mock_id:0:12}" ]]
+    [[ -f $STATE_DIR/adopted-node-backup.json ]]
+    _node_restore_adopted_backup 2>/dev/null
+    [[ $mock_managed_up == no && $mock_removed == no && $mock_name == /remnanode && $mock_running == true && $mock_restart == always ]]
+    [[ ! -e $STATE_DIR/adopted-node-backup.json ]]
+
+    # Commit removes the legacy renamed container cleanly.
+    rm -rf "$NODE_DIR"
+    REMNA_IN_TRANSACTION=yes ADOPT_EXTERNAL_NODE=yes node_apply "$selected" >/dev/null
+    _node_cleanup_adopted_backup
+    [[ $mock_managed_up == yes && $mock_removed == yes && ! -e $STATE_DIR/adopted-node-backup.json ]]
+)
 
 printf '%s\n' 'node-image-updates OK'

@@ -49,7 +49,7 @@ for name in ("watchdog", "gemini-check", "advance-region"):
     target.chmod(0o700)
 PY
     _psiphon_native_files
-    echo 'Original vps-psiphon 1.9 watchdog, gemini-check and advance-region verified'
+    echo 'Original vps-psiphon 2.1 watchdog, gemini-check and advance-region verified'
 else
     _psiphon_native_files() { :; }
 fi
@@ -100,11 +100,11 @@ restore_service() {
 }
 _psiphon_docker_ready() { :; }
 storage_guard() { [[ $1 == backup || $1 == image && ${disk_full:-no} == no ]]; }
-_psiphon_verify_config() { [[ $(_psiphon_env_region) == "${1%%,*}" && $2 == 1081 && $3 == "$PSIPHON_IMAGE" ]]; }
-_psiphon_socks_ready() { :; }
+_psiphon_verify_config() { [[ $(_psiphon_env_region) == "${1%%,*}" && $2 == 0 && $3 == "$PSIPHON_IMAGE" ]]; }
+_psiphon_socks_ready() { return 1; }
 _psiphon_tunnel_connected() { :; }
 _psiphon_existing_install() { return 1; }
-ss() { :; }
+ss() { echo 'LISTEN 0 4096 127.0.0.1:1080 0.0.0.0:* users:(("other",pid=1,fd=3))'; }
 ui_install_checkpoint() { :; }
 _node_docker() { return 1; }
 curl() { [[ $* == *'--interface 10.9.1.2 '* && ${tun_down:-no} == no ]]; }
@@ -112,39 +112,44 @@ psiphon_is_managed() { [[ -s $fixture/psiphon.json ]]; }
 _psiphon_download_installer() {
     cat > "$1" <<'INSTALL'
 set -eu
-[[ $1 == --region && $3 == --socks-port && $4 == 1081 && $* == *' --bind-loopback '* &&
-   $* == *' --impersonate-gemini '* && $* == *' --turbo '* && $* == *' --no-http '* && $* != *--no-watchdog* ]]
+[[ $1 == --packet && $2 == --region &&
+   $* == *' --bulk-test-mb 0 '* && $* == *' --impersonate-gemini '* && $* == *' --turbo '* &&
+   $* != *--socks-port* && $* != *--bind-loopback* && $* != *--no-http* && $* != *--tunnel-pool* && $* != *--no-watchdog* ]]
 echo install >> "$TEST_TRACE"
 pool=''
-if [[ $2 == *,* ]]; then pool=${2//,/ }; fi
+if [[ $3 == *,* ]]; then pool=${3//,/ }; fi
 deny=RU
 if [[ ${!#} == 'RU BY' ]]; then deny='RU BY'; fi
-printf "EGRESS_REGION=%s\nREGION_POOL='%s'\nDENY_REGIONS='%s'\nTUN_DEV=vps-psiphon\nIMPERSONATE_GEMINI=1\nFAIL_THRESHOLD=1\n" \
-    "${2%%,*}" "$pool" "$deny" > "$TEST_ENV"
+printf "MODE=packet\nTUN_DEV=vps-psiphon\nTUN_ADDR=10.9.1.2\nTUN_TABLE=5101\nEGRESS_REGION=%s\nREGION_POOL='%s'\nDENY_REGIONS='%s'\nIMPERSONATE_GEMINI=1\nFAIL_THRESHOLD=1\n" \
+    "${3%%,*}" "$pool" "$deny" > "$TEST_ENV"
 INSTALL
 }
 
-if disk_full=yes _psiphon_install NL 1081; then exit 1; fi
+if disk_full=yes _psiphon_install NL 0; then exit 1; fi
 [[ ! -s $TEST_TRACE && ! -e $fixture/psiphon.json ]]
-if tun_down=yes _psiphon_install NL 1081 >/dev/null 2>&1; then exit 1; fi
+if tun_down=yes _psiphon_install NL 0 >/dev/null 2>&1; then exit 1; fi
 [[ ! -e $_psiphon_environment && ! -e $fixture/psiphon.json && ! -e $fixture/timer-active ]]
 : > "$TEST_TRACE"
-_psiphon_install "$_psiphon_default_region_pool" 1081
+_psiphon_install "$_psiphon_default_region_pool" 0
 diff -u <(printf 'install\nreload\nenabled\n') "$TEST_TRACE"
+grep -Fxq 'MODE=packet' "$_psiphon_environment"
 grep -Fxq "REGION_POOL='NL DE CA FR US SE GB'" "$_psiphon_environment"
 grep -Fxq 'FAIL_THRESHOLD=1' "$_psiphon_environment"
 grep -Fxq 'OnActiveSec=60s' "$_psiphon_watchdog_timer_dropin"
 grep -Fxq 'OnUnitInactiveSec=60s' "$_psiphon_watchdog_timer_dropin"
 cmp "$PROJECT_DIR/lib/psiphon-native.bash" "$_psiphon_watchdog_dir/watchdog"
 cmp "$PROJECT_DIR/lib/psiphon-tun.bash" "$_psiphon_tun_tool"
-jq -e '.version=="1.9" and .port==1081' "$fixture/psiphon.json" >/dev/null
+jq -e '.version=="2.1" and .port==0' "$fixture/psiphon.json" >/dev/null
 
 # An upstream rotation must not cause another installation.
 sed -i 's/^EGRESS_REGION=NL/EGRESS_REGION=DE/' "$_psiphon_environment"
 : > "$TEST_TRACE"
 psiphon_update
 [[ ! -s $TEST_TRACE ]]
-psiphon_status_json | jq -e '.region == "DE" and .mode == "list" and .transport == "tun" and .timer == "healthy"' >/dev/null
+psiphon_status_json | jq -e '.region == "DE" and .mode == "list" and .transport == "tun" and .port == 0 and .local == "healthy" and .timer == "healthy"' >/dev/null
+status_out=$(psiphon_status)
+[[ $status_out == *'TUN 10.9.1.2'* && $status_out != *'SOCKS5'* ]]
+if psiphon_active_port >/dev/null 2>&1; then exit 1; fi
 # Foreign changes are protected.
 mkdir -p "$_psiphon_watchdog_dir"
 echo foreign > "$_psiphon_watchdog_dir/watchdog"
@@ -162,6 +167,7 @@ _psiphon_digest() {
         'previous TUN launcher') echo 138b6df9bc4798a848106d472b3023f521b9b9dc0aac8331f844b086f253aec4 ;;
         'previous TUN copy') echo d3eb08bef38f2ad220b443c73dcbac222589b79128dfb16a2d701814e76558f7 ;;
         *'1.4.4 tun tool'*) echo 7d529a46197573455f061e365825be7cd7971f485566558ae12b8850b61489a1 ;;
+        *'1.4.8 tun tool'*) echo 8276a476684b37ac6d38a6d35bb36c29a59880976c71f3ab2cba59a36fd8debc ;;
         *) sum=$(sha256sum < "$1") && echo "${sum%% *}" ;;
     esac
 }
@@ -186,9 +192,19 @@ psiphon_update
 grep -Fxq "REGION_POOL='DE CA FR US SE GB NL'" "$_psiphon_environment"
 grep -Fxq "DENY_REGIONS='RU BY'" "$_psiphon_environment"
 [[ ! -e $_psiphon_watchdog_dir/gemini-check && -e $fixture/timer-active ]]
-jq -e '.version=="1.9" and .port==1081' "$fixture/psiphon.json" >/dev/null
+jq -e '.version=="2.1" and .port==0' "$fixture/psiphon.json" >/dev/null
 [[ ! -e $_psiphon_watchdog_state ]]
-# Refresh an earlier 1.9 TUN build (including 1.4.4 old tun tool and dropin-less 1.4.5 layout) in place.
+# Upgrade an earlier 1.9 dual TUN+SOCKS build (1.4.8 tun tool) into 2.1 packet mode.
+: > "$TEST_TRACE"
+printf '{"version":"1.9","port":1080,"region":"DE","commit":"135945ce4cbd45a4e5769082f9cc11fb9d9a25ff","image":"%s"}\n' "$PSIPHON_IMAGE" > "$fixture/psiphon.json"
+printf "EGRESS_REGION=DE\nREGION_POOL='NL DE CA'\nDENY_REGIONS='RU BY'\nTUN_DEV=vps-psiphon\nSOCKS_PORT=1080\nIMPERSONATE_GEMINI=1\nFAIL_THRESHOLD=1\n" > "$_psiphon_environment"
+printf '#!/bin/sh\n# 1.4.8 tun tool\nexit 0\n' > "$_psiphon_tun_tool"
+chmod 755 "$_psiphon_tun_tool"
+psiphon_update
+diff -u <(printf 'reload\ninstall\nreload\nenabled\n') "$TEST_TRACE"
+grep -Fxq 'MODE=packet' "$_psiphon_environment"
+jq -e '.version=="2.1" and .port==0' "$fixture/psiphon.json" >/dev/null
+# Refresh a 2.1 packet build (including older tun tool / missing dropin) in place.
 : > "$TEST_TRACE"
 rm -f "$_psiphon_watchdog_dropin"
 mkdir -p "$_psiphon_watchdog_dir"
@@ -204,4 +220,4 @@ cmp "$PROJECT_DIR/lib/psiphon-tun.bash" "$_psiphon_tun_tool"
 printf '#!/bin/sh\necho custom\n' > "$_psiphon_tun_tool"
 chmod 755 "$_psiphon_tun_tool"
 if psiphon_update >/dev/null 2>&1; then exit 1; fi
-echo 'TUN installation, 1.3/1.4.4/1.4.5 migration, native timer, turbo, idempotency and rollback OK'
+echo 'Packet TUN 2.1 installation, 1.3/1.9/1.4.4/1.4.8 migration, native timer, turbo, idempotency and rollback OK'

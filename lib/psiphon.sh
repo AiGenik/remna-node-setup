@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 
-# Reviewed vps-psiphon 1.9 installer and multi-architecture image.
-PSIPHON_UPSTREAM_VERSION=1.9
-PSIPHON_UPSTREAM_COMMIT=135945ce4cbd45a4e5769082f9cc11fb9d9a25ff
-PSIPHON_INSTALLER_SHA256=e780c9a2e70950c8ee656a554555134fdee3ce399f15b7a27eff329d786f4c3e
+# Reviewed vps-psiphon 2.1 installer and multi-architecture image.
+PSIPHON_UPSTREAM_VERSION=2.1
+PSIPHON_UPSTREAM_COMMIT=3172bc0608f1388d0a215cd0da25bded01e580e1
+PSIPHON_INSTALLER_SHA256=4715a65bd05d55180f127da53ac45ca8d730cd82bcf20add74374bac401ec7df
 PSIPHON_IMAGE=swarupsengupta2007/psiphon@sha256:3cf186a38868eb89d23c6c53357565df935dd91a50dec1117e44fab29262aedc
 _psiphon_service=vps-psiphon.service
 _psiphon_timer=vps-psiphon-watchdog.timer
@@ -55,7 +55,7 @@ psiphon_is_managed() {
         (.version | test("^[0-9]+\\.[0-9]+(\\.[0-9]+)?$")) and
         (.image | test("^swarupsengupta2007/psiphon(@sha256:[a-f0-9]{64}|:[A-Za-z0-9._-]+)?$")) and
         (.region | test("^(|[A-Z]{2}(,[A-Z]{2})*)$")) and
-        (.port | type == "number" and . >= 1 and . <= 65535 and . == floor)
+        (.port | type == "number" and . >= 0 and . <= 65535 and . == floor)
     ' "$file" >/dev/null 2>&1
 }
 
@@ -120,8 +120,13 @@ _psiphon_docker_ready() {
     fi
 }
 
+_psiphon_packet_only() {
+    [[ -f $_psiphon_environment && ! -L $_psiphon_environment ]] &&
+        grep -Fxq 'MODE=packet' "$_psiphon_environment"
+}
+
 _psiphon_transport() {
-    if [[ -f $_psiphon_environment ]] && grep -Eq '^(REMNA_TUN=1|TUN_DEV=)' "$_psiphon_environment"; then
+    if [[ -f $_psiphon_environment ]] && grep -Eq '^(MODE=packet|REMNA_TUN=1|TUN_DEV=)' "$_psiphon_environment"; then
         echo tun
     else
         echo socks
@@ -162,6 +167,24 @@ _psiphon_tun_listener() {
     done <<< "$listeners"
 }
 
+_psiphon_no_listeners() {
+    local pids state_pid listeners line pid
+    [[ $(_node_docker container inspect --format '{{.HostConfig.NetworkMode}}' vps-psiphon 2>/dev/null) == host ]] || return 1
+    pids=$(_node_docker top vps-psiphon -eo pid 2>/dev/null | awk 'NR > 1 && $1 ~ /^[0-9]+$/ {print $1}') || pids=''
+    state_pid=$(_node_docker container inspect --format '{{.State.Pid}}' vps-psiphon 2>/dev/null) || state_pid=''
+    if [[ $state_pid =~ ^[1-9][0-9]*$ ]]; then pids+=${pids:+$'\n'}$state_pid; fi
+    [[ -n $pids ]] || return 1
+    listeners=$(ss -H -ltnp) || return 1
+    while IFS= read -r line; do
+        [[ -n $line ]] || continue
+        while [[ $line =~ pid=([0-9]+) ]]; do
+            pid=${BASH_REMATCH[1]}
+            if grep -Fxq -- "$pid" <<< "$pids"; then return 1; fi
+            line=${line#*"${BASH_REMATCH[0]}"}
+        done
+    done <<< "$listeners"
+}
+
 _psiphon_port_owner_ok() {
     local port=$1 bindings
     if [[ $(_psiphon_transport) == tun ]]; then
@@ -176,7 +199,11 @@ _psiphon_port_owner_ok() {
 }
 
 _psiphon_port_bindings_ok() {
-    local port=$1
+    local port=${1:-0}
+    if _psiphon_packet_only; then
+        _psiphon_no_listeners && _psiphon_tun_check
+        return
+    fi
     if [[ $(_psiphon_transport) == tun ]]; then
         _psiphon_tun_listener "$port" && _psiphon_tun_check
         return
@@ -207,10 +234,10 @@ _psiphon_tunnel_connected() {
 }
 
 _psiphon_wait_exit() {
-    local port=$1 deadline=$((SECONDS + _psiphon_exit_wait))
+    local port=${1:-0} deadline=$((SECONDS + _psiphon_exit_wait))
     while true; do
         ui_install_checkpoint || return
-        if _psiphon_socks_ready "$port" && _psiphon_tunnel_connected; then return 0; fi
+        if { _psiphon_packet_only || _psiphon_socks_ready "$port"; } && _psiphon_tunnel_connected; then return 0; fi
         if (( SECONDS >= deadline )); then break; fi
         sleep 1
     done
@@ -254,7 +281,11 @@ _psiphon_settings_region() {
 }
 
 _psiphon_external_endpoint() {
-    local port=$1
+    local port=${1:-0}
+    if _psiphon_packet_only; then
+        systemctl is-active --quiet "$_psiphon_service" && _psiphon_port_bindings_ok 0
+        return
+    fi
     [[ -f $_psiphon_environment && ! -L $_psiphon_environment ]] &&
         [[ $(_psiphon_env_port) == "$port" ]] &&
         systemctl is-active --quiet "$_psiphon_service" &&
@@ -267,24 +298,36 @@ _psiphon_verify_timer() {
 }
 
 _psiphon_verify_config() {
-    local region=${1%%,*} port=$2 image=$3 config actual
+    local region=${1%%,*} port=${2:-0} image=$3 config actual
     systemctl is-active --quiet "$_psiphon_service" || return 1
     _psiphon_port_bindings_ok "$port" || return 1
     [[ -f $_psiphon_environment && ! -L $_psiphon_environment ]] &&
         [[ $(stat -c '%u %a' -- "$_psiphon_environment") == '0 600' ]] || return 1
+    actual=$(_node_docker container inspect --format '{{.State.Status}} {{.Config.Image}}' vps-psiphon) || return 1
+    [[ $actual == "running $image" ]] || return 1
+    if _psiphon_packet_only; then
+        config=$(awk '/^(IMAGE|MODE|TUN_DEV|TUN_ADDR|TUN_TABLE|EGRESS_REGION)=/' "$_psiphon_environment" | LC_ALL=C sort) ||
+            return 1
+        [[ $config == "$(printf '%s\n' "EGRESS_REGION=$region" "IMAGE=$image" 'MODE=packet' 'TUN_ADDR=10.9.1.2' 'TUN_DEV=vps-psiphon' 'TUN_TABLE=5101')" ]] ||
+            return 1
+        jq -e --arg region "$region" '
+            .DisableLocalHTTPProxy == true and .DisableLocalSocksProxy == true and
+            (.ListenInterface // "") == "" and .EgressRegion == $region
+        ' "$_psiphon_config_dir/psiphon.config" >/dev/null
+        return
+    fi
     config=$(awk '/^(IMAGE|BIND|SOCKS_PORT|PUBLISH_HTTP|EGRESS_REGION)=/' "$_psiphon_environment" | LC_ALL=C sort) ||
         return 1
     [[ $config == "$(printf '%s\n' 'BIND=127.0.0.1' "EGRESS_REGION=$region" "IMAGE=$image" 'PUBLISH_HTTP=0' "SOCKS_PORT=$port")" ]] ||
         return 1
-    actual=$(_node_docker container inspect --format '{{.State.Status}} {{.Config.Image}}' vps-psiphon) || return 1
-    [[ $actual == "running $image" ]] || return 1
     jq -e --argjson port "$port" --arg region "$region" '
         .DisableLocalHTTPProxy == true and .LocalSocksProxyPort == $port and .EgressRegion == $region
     ' "$_psiphon_config_dir/psiphon.config" >/dev/null
 }
 
 _psiphon_verify() {
-    _psiphon_verify_timer && _psiphon_verify_config "$1" "$2" "$3" && _psiphon_socks_ready "$2"
+    _psiphon_verify_timer && _psiphon_verify_config "$1" "$2" "$3" &&
+        { _psiphon_packet_only || _psiphon_socks_ready "$2"; }
 }
 
 _psiphon_env_port() {
@@ -315,9 +358,13 @@ _psiphon_env_version() {
 }
 
 psiphon_active_port() {
+    local port
+    if _psiphon_packet_only; then return 1; fi
     if psiphon_is_managed; then
-        jq -er '.port' "$(_psiphon_marker)"
-        return
+        port=$(jq -er '.port' "$(_psiphon_marker)") || return 1
+        valid_port "$port" || return 1
+        printf '%s\n' "$port"
+        return 0
     fi
     if _psiphon_existing_install; then
         _psiphon_env_port
@@ -329,7 +376,7 @@ psiphon_active_port() {
 # The command and its exit code belong to vps-psiphon. No retries or IP changes here.
 psiphon_check_gemini() (
     if ! psiphon_is_managed || [[ $(_psiphon_transport) != tun ]] || ! _psiphon_native_files; then
-        fail 'Для штатной проверки требуется управляемый Psiphon 1.9 с TUN.'
+        fail "Для штатной проверки требуется управляемый Psiphon $PSIPHON_UPSTREAM_VERSION с TUN."
         return 1
     fi
     local guard_fd
@@ -350,16 +397,16 @@ _psiphon_started() {
 
 psiphon_outbound() {
     local port=${1:-}
-    if [[ -z $port ]]; then
-        port=$(psiphon_active_port) || { fail 'Сначала настройте Psiphon.'; return 1; }
-    fi
-    valid_port "$port" || { fail 'Укажите корректный порт SOCKS5.'; return 1; }
     if [[ $(_psiphon_transport) == tun ]]; then
         _psiphon_tun_check || { fail 'Маршрут TUN не подтверждён.'; return 1; }
         jq -n '{tag:"psiphon-out",protocol:"freedom",sendThrough:"10.9.1.2",
                 streamSettings:{sockopt:{domainStrategy:"ForceIPv4"}}}'
         return
     fi
+    if [[ -z $port ]]; then
+        port=$(psiphon_active_port) || { fail 'Сначала настройте Psiphon.'; return 1; }
+    fi
+    valid_port "$port" || { fail 'Укажите корректный порт SOCKS5.'; return 1; }
     jq -n --argjson port "$port" '{
         tag: "psiphon-out", protocol: "socks", settings: {address: "127.0.0.1", port: $port}
     }'
@@ -376,8 +423,8 @@ _psiphon_latest_release() {
 _psiphon_native_files() {
     [[ -x $_psiphon_upstream_watchdog && -x $_psiphon_gemini_check &&
        -x $_psiphon_advance_region &&
-       $(_psiphon_digest "$_psiphon_upstream_watchdog") == 9255e04d762532189585c02a4f8e0c5c428700b04af594f0bb7306fac04eff9b &&
-       $(_psiphon_digest "$_psiphon_gemini_check") == d3eb08bef38f2ad220b443c73dcbac222589b79128dfb16a2d701814e76558f7 &&
+       $(_psiphon_digest "$_psiphon_upstream_watchdog") == 23f79ad9a3ba28ebbd8b14c4a81748913ffbe40cae2f38c99e880a5e00232138 &&
+       $(_psiphon_digest "$_psiphon_gemini_check") == b54923cc9189b1834af3cc9bcebcea3a422efd05b4aaa5636055ff6afe1af6ee &&
        $(_psiphon_digest "$_psiphon_advance_region") == f8641048cdf4297ce7308da8c56739088458e49e3ca394b955921b2769500bf4 ]]
 }
 
@@ -454,10 +501,11 @@ _psiphon_known_tun_tool() {
     [[ -x $_psiphon_tun_tool && ! -L $_psiphon_tun_tool ]] || return 1
     if cmp -s "$PROJECT_DIR/lib/psiphon-tun.bash" "$_psiphon_tun_tool"; then return 0; fi
     tun_hash=$(_psiphon_digest "$_psiphon_tun_tool") || return 1
-    # Reviewed Remna Node Setup 1.4.3–1.4.5 builds.
+    # Reviewed Remna Node Setup 1.4.3–1.4.8 builds.
     case "$tun_hash" in
         7d529a46197573455f061e365825be7cd7971f485566558ae12b8850b61489a1|\
-        37cc5e7120fbd4f09709652d308b735768891a5adcdee5797fb32c971f686850) return 0 ;;
+        37cc5e7120fbd4f09709652d308b735768891a5adcdee5797fb32c971f686850|\
+        8276a476684b37ac6d38a6d35bb36c29a59880976c71f3ab2cba59a36fd8debc) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -488,7 +536,7 @@ _psiphon_install_watchdog() (
     elif [[ ! $_psiphon_watchdog_lock -ef /proc/self/fd/$lock_fd ]]; then
         return 1
     fi
-    _psiphon_native_files || { fail 'Штатные файлы Psiphon 1.9 не прошли проверку.'; return 1; }
+    _psiphon_native_files || { fail "Штатные файлы Psiphon $PSIPHON_UPSTREAM_VERSION не прошли проверку."; return 1; }
     cp "$PROJECT_DIR/lib/psiphon-native.bash" "$stage/watchdog" || return 1
     printf '[Service]\nExecStart=\nExecStart=%s/watchdog\n' "$_psiphon_watchdog_dir" > "$stage/dropin" || return 1
     printf '%s\n' '[Timer]' 'OnBootSec=' 'OnUnitActiveSec=' 'OnActiveSec=60s' \
@@ -619,13 +667,12 @@ _psiphon_finish_install() {
 
 _psiphon_install() (
     set -o pipefail
-    local region=$1 port=$2 mode=${3:-configure} managed=no stage path listeners touched=no extras
+    local region=$1 port=0 mode=${3:-configure} managed=no stage path touched=no extras
     local old_active=no old_enabled=no old_timer_active=no old_timer_enabled=no
     local installed old_version old_commit old_image guard_fd deny country previous_transport adding_tun=no
     local -a deny_args=()
     previous_transport=$(_psiphon_transport) || return 1
     region=$(_psiphon_region "$region") || return 1
-    valid_port "$port" || return 1
     _psiphon_docker_ready || return 1
     path=/etc/systemd/system/$_psiphon_service.d
     if [[ -e $path || -L $path ]]; then
@@ -647,14 +694,6 @@ _psiphon_install() (
         fail 'Обнаружен сторонний vps-psiphon. Сохранены его файлы и сервис.'
         return 1
     fi
-    listeners=$(ss -H -ltn "sport = :$port") || return 1
-    if [[ -n $listeners ]] &&
-        { [[ $managed != yes ]] || ! _psiphon_port_owner_ok "$port"; }; then
-        local holder=''
-        holder=$(ss -H -ltnp "sport = :$port" 2>/dev/null | awk '{print $4, $6; exit}') || holder=''
-        fail "Локальный порт $port занят${holder:+ ($holder)}. Не удалось подтвердить, что его использует Psiphon."
-        return 1
-    fi
     stage=$(mktemp -d "$STATE_DIR/.psiphon.XXXXXX") || return 1
     trap '_psiphon_finish_install "$?" "$stage" "$touched" "$old_active" "$old_enabled" "$old_timer_active" "$old_timer_enabled" || exit 1' EXIT
     trap 'exit 130' INT
@@ -672,14 +711,14 @@ _psiphon_install() (
             fail "Для перенастройки Psiphon $old_version нужен совместимый выпуск не старше установленного."
             return 1
         fi
-        if [[ $previous_transport == tun && $PSIPHON_UPSTREAM_VERSION == "$old_version" &&
+        if _psiphon_packet_only && [[ $PSIPHON_UPSTREAM_VERSION == "$old_version" &&
               $PSIPHON_UPSTREAM_COMMIT == "$old_commit" && $PSIPHON_IMAGE == "$old_image" &&
               $(_psiphon_settings_region) == "$region" && $(jq -er .port "$(_psiphon_marker)") == "$port" ]] &&
             grep -Fxq 'IMPERSONATE_GEMINI=1' "$_psiphon_environment" &&
             grep -Fxq 'FAIL_THRESHOLD=1' "$_psiphon_environment" &&
             _psiphon_verify "$region" "$port" "$old_image"; then
             _psiphon_install_watchdog || return 1
-            info "Psiphon $old_version с TUN уже работает. Настройки проверены."
+            info "Psiphon $old_version (TUN) уже работает. Настройки проверены."
             return 0
         fi
     fi
@@ -711,7 +750,8 @@ _psiphon_install() (
     old_timer_active=$(active "$_psiphon_timer") || return 1
     old_timer_enabled=$(enabled "$_psiphon_timer") || return 1
     if [[ $previous_transport == tun ]]; then
-        if [[ $managed != yes ]] || { ! _psiphon_tun_check && ! bash "$PROJECT_DIR/lib/psiphon-tun.bash" ensure; }; then
+        if [[ $managed != yes ]] ||
+           { ! _psiphon_tun_check && ! bash "$PROJECT_DIR/lib/psiphon-tun.bash" ensure && ! _psiphon_prepare_tun; }; then
             fail 'Проверьте существующий интерфейс TUN и таблицу 5101.'
             return 1
         fi
@@ -736,10 +776,10 @@ _psiphon_install() (
     mkdir -p -- "$_psiphon_watchdog_dir" || return 1
     _psiphon_publish_watchdog_file "$PROJECT_DIR/lib/psiphon-tun.bash" "$_psiphon_tun_tool" 0755 || return 1
 
-    info "Настраивается Psiphon $PSIPHON_UPSTREAM_VERSION с TUN."
-    if ! env -u DOCKER_HOST -u DOCKER_CONTEXT -u BASH_ENV -u ENV -u NAME -u HTTP_PORT -u DEVICE_REGION \
-        bash "$stage/upstream.sh" --region "$region" --socks-port "$port" --bind-loopback \
-        --bulk-test-mb 0 --impersonate-gemini --turbo --no-http --tunnel-pool 1 --image "$PSIPHON_IMAGE" \
+    info "Настраивается Psiphon $PSIPHON_UPSTREAM_VERSION (TUN)."
+    if ! env -u DOCKER_HOST -u DOCKER_CONTEXT -u BASH_ENV -u ENV -u NAME -u HTTP_PORT -u SOCKS_PORT -u DEVICE_REGION \
+        bash "$stage/upstream.sh" --packet --region "$region" \
+        --bulk-test-mb 0 --impersonate-gemini --turbo --image "$PSIPHON_IMAGE" \
         "${deny_args[@]}" 9<&- {guard_fd}>&- 2>&1 | tee "$stage/install.log"; then
         tail -n 10 -- "$stage/install.log" >&2
         return 1
@@ -747,10 +787,10 @@ _psiphon_install() (
     [[ -f $_psiphon_environment && ! -L $_psiphon_environment ]] || return 1
     chmod 0600 -- "$_psiphon_environment" || return 1
     if [[ $managed == yes ]]; then grep -Fxq "DENY_REGIONS='$deny'" "$_psiphon_environment" || return 1; fi
-    if [[ $(_psiphon_transport) != tun ]] || ! grep -Fxq 'IMPERSONATE_GEMINI=1' "$_psiphon_environment" ||
+    if ! _psiphon_packet_only || ! grep -Fxq 'IMPERSONATE_GEMINI=1' "$_psiphon_environment" ||
         ! grep -Fxq 'FAIL_THRESHOLD=1' "$_psiphon_environment" ||
         ! _psiphon_verify_pool "$region" || ! _psiphon_verify_config "$region" "$port" "$PSIPHON_IMAGE"; then
-        fail 'Не удалось подтвердить настройки Psiphon 1.9 и TUN.'
+        fail "Не удалось подтвердить настройки Psiphon $PSIPHON_UPSTREAM_VERSION и TUN."
         return 1
     fi
     _psiphon_wait_exit "$port" || return 1
@@ -768,7 +808,7 @@ _psiphon_install() (
         return 1
     fi
     chmod 0600 "$stage/marker.json" && mv -f -- "$stage/marker.json" "$(_psiphon_marker)" || return 1
-    info 'Psiphon 1.9 с TUN включён. Между штатными проверками проходит одна минута.'
+    info "Psiphon $PSIPHON_UPSTREAM_VERSION (TUN) включён. Между штатными проверками проходит одна минута."
     if [[ $previous_transport != tun ]]; then
         info 'Для клиентов замените psiphon-out в копии профиля этой ноды. Шаблон доступен по команде psiphon outbound.'
     fi
@@ -782,8 +822,18 @@ psiphon_select_settings() {
     local region=$_psiphon_default_region_pool
     if psiphon_is_managed; then
         region=$(_psiphon_settings_region) || return 1
-        PSIPHON_PORT=$(jq -er '.port' "$(_psiphon_marker)") || return 1
+        PSIPHON_PORT=0
     elif _psiphon_existing_install; then
+        if _psiphon_packet_only; then
+            PSIPHON_PORT=0
+            if ! _psiphon_external_endpoint 0; then
+                fail 'Для существующего Psiphon в режиме TUN нужен работающий сервис и маршрут 10.9.1.2.'
+                return 1
+            fi
+            PSIPHON_REGION=$(_psiphon_env_region) || return 1
+            info 'Будет использован действующий внешний Psiphon · TUN 10.9.1.2.'
+            return 0
+        fi
         PSIPHON_PORT=$(_psiphon_env_port) || return 1
         if ! _psiphon_external_endpoint "$PSIPHON_PORT"; then
             fail 'Для существующего Psiphon нужен действующий SOCKS5, опубликованный только на 127.0.0.1 без HTTP-порта.'
@@ -793,7 +843,7 @@ psiphon_select_settings() {
         info "Будет использован действующий внешний Psiphon на 127.0.0.1:$PSIPHON_PORT."
         return 0
     else
-        PSIPHON_PORT=$(_psiphon_default_port) || return 1
+        PSIPHON_PORT=0
     fi
     if [[ $(_psiphon_transport) != tun ]]; then _psiphon_prepare_tun || return 1; fi
     # shellcheck disable=SC2034 # Read by the calling installation wizard.
@@ -801,8 +851,12 @@ psiphon_select_settings() {
 } 9<&- # Read-only probes must not pass the operation lock to their helpers.
 
 psiphon_apply_settings() {
-    local region=$1 port=$2
+    local region=$1 port=${2:-0}
     if ! psiphon_is_managed && _psiphon_existing_install; then
+        if _psiphon_packet_only; then
+            _psiphon_external_endpoint 0 || { fail 'Внешний TUN Psiphon недоступен.'; return 1; }
+            return 0
+        fi
         _psiphon_external_endpoint "$port" || { fail 'Внешний SOCKS5 Psiphon недоступен.'; return 1; }
         return 0
     fi
@@ -817,7 +871,7 @@ psiphon_configure() {
     local PSIPHON_REGION PSIPHON_PORT consent ru=no
     psiphon_select_settings || return
     if [[ $UI_INTERACTIVE == yes ]]; then ru=$(psiphon_choose_ru) || return; fi
-    if psiphon_is_managed || ! _psiphon_existing_install; then
+    if psiphon_is_managed || ! _psiphon_existing_install || _psiphon_packet_only; then
         info 'Профиль Xray будет использовать TUN 10.9.1.2.'
     else
         info "Профиль будет использовать SOCKS5 Psiphon по TCP 127.0.0.1:$PSIPHON_PORT."
@@ -826,22 +880,20 @@ psiphon_configure() {
     [[ $consent == yes ]] || return 0
     ui_run 'Подготовка Psiphon' apt_install_missing curl python3 iproute2 || return
     if ! command -v docker >/dev/null; then ui_run 'Docker для Psiphon' node_prepare_docker || return 1; fi
-    psiphon_setup_phase ui_run 'Psiphon 1.9 · настройка TUN' || return
+    psiphon_setup_phase ui_run "Psiphon $PSIPHON_UPSTREAM_VERSION · настройка TUN" || return
     psiphon_status || return 1
     psiphon_show_profile "$PSIPHON_PORT" "$ru"
 }
 
 psiphon_update() {
-    local marker region port
+    local region
     if ! psiphon_is_managed; then return 0; fi
     if [[ $(active "$_psiphon_service") != yes || $(enabled "$_psiphon_service") != yes ]]; then
         info 'Psiphon остановлен или выключен из автозагрузки. Обновление пропущено.'
         return 0
     fi
-    marker=$(_psiphon_marker) || return 1
     region=$(_psiphon_settings_region) || return 1
-    port=$(jq -r '.port' "$marker") || return 1
-    _psiphon_install "$region" "$port" update
+    _psiphon_install "$region" 0 update
 }
 
 psiphon_update_action() {
@@ -870,15 +922,23 @@ psiphon_status_json() {
         region=$(_psiphon_env_region 2>/dev/null) || region=$(jq -er '.region' "$marker") || return 1
         port=$(jq -er '.port' "$marker") || return 1
         image=$(jq -er '.image' "$marker") || return 1
-        if _psiphon_verify_config "$region" "$port" "$image" && _psiphon_socks_ready "$port"; then
+        if _psiphon_verify_config "$region" "$port" "$image" &&
+            { _psiphon_packet_only || _psiphon_socks_ready "$port"; }; then
             local_state=healthy
         fi
         if _psiphon_verify_timer; then timer=healthy; fi
     elif _psiphon_existing_install; then
-        port=$(_psiphon_env_port)
         region=$(_psiphon_env_region 2>/dev/null || :)
-        if systemctl is-active --quiet "$_psiphon_service" 2>/dev/null && _psiphon_socks_ready "$port"; then
-            local_state=healthy
+        if _psiphon_packet_only; then
+            port=0
+            if systemctl is-active --quiet "$_psiphon_service" 2>/dev/null && _psiphon_tun_check; then
+                local_state=healthy
+            fi
+        else
+            port=$(_psiphon_env_port)
+            if systemctl is-active --quiet "$_psiphon_service" 2>/dev/null && _psiphon_socks_ready "$port"; then
+                local_state=healthy
+            fi
         fi
         if systemctl is-active --quiet "$_psiphon_timer" 2>/dev/null; then timer=healthy; fi
     else
@@ -950,8 +1010,12 @@ psiphon_status() {
             fi
         fi
     fi
-    via="SOCKS5 ${bind:-127.0.0.1}:$port"
-    if [[ $(_psiphon_transport) == tun ]]; then via="TUN 10.9.1.2 · локальный $via"; fi
+    if _psiphon_packet_only; then
+        via='TUN 10.9.1.2'
+    else
+        via="SOCKS5 ${bind:-127.0.0.1}:$port"
+        if [[ $(_psiphon_transport) == tun ]]; then via="TUN 10.9.1.2 · локальный $via"; fi
+    fi
     if [[ $local_state != healthy ]]; then
         warn "$label · проверьте службу и конфигурацию · $via."
     elif _psiphon_tunnel_connected; then

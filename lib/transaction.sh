@@ -294,8 +294,12 @@ restore_snapshot() {
     if has_scope "$scope" selfsteal; then
         restore_step 'сервисы self-steal' restore_selfsteal_runtime "$dir" || errors=1
     fi
-    if has_scope "$scope" node && [[ -f $NODE_DIR/compose.yaml ]]; then
-        restore_step 'контейнер ноды' node_restore_runtime "$node_state" || errors=1
+    if has_scope "$scope" node; then
+        if [[ -f $NODE_DIR/compose.yaml ]]; then
+            restore_step 'контейнер ноды' node_restore_runtime "$node_state" || errors=1
+        elif [[ $node_state == missing ]] && declare -F _node_restore_adopted_backup >/dev/null; then
+            restore_step 'исходный контейнер ноды' _node_restore_adopted_backup || errors=1
+        fi
     fi
     if has_scope "$scope" bbr; then
         path_restore "$dir" "${SNAPSHOT_BBR[@]}" || errors=1
@@ -557,6 +561,7 @@ confirm_network() {
         security_firewall_confirm "$BACKUP_DIR/$id/firewall-check" || return
     fi
     disarm_rollback || return
+    if declare -F _node_cleanup_adopted_backup >/dev/null; then _node_cleanup_adopted_backup; fi
     info 'Сетевые настройки подтверждены.'
 }
 
@@ -585,6 +590,8 @@ restore_interrupted_change() {
 
 run_change() (
     local scope=$1 id changed=no committed=no result=0 confirmation=ssh
+    # shellcheck disable=SC2034 # Read by node_apply in lib/node.sh.
+    local REMNA_IN_TRANSACTION=yes
     shift
     if [[ ${1-} == --verified-network ]]; then
         confirmation=verified
@@ -622,5 +629,7 @@ run_change() (
     committed=yes
     if [[ $confirmation == ssh ]] && has_scope "$scope" network; then
         ui_network_confirmation
+    elif declare -F _node_cleanup_adopted_backup >/dev/null; then
+        _node_cleanup_adopted_backup
     fi
 )

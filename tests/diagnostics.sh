@@ -123,6 +123,23 @@ audit_out=$(audit_live)
 grep -Fq 'Проверка Gemini пропущена' <<< "$audit_out"
 [[ $(wc -l < "$fixture/gemini-calls") -eq 2 ]]
 
+# Packet-mode TUN (Psiphon 2.1, no SOCKS port) checks IP via --interface 10.9.1.2.
+(
+    _psiphon_transport() { echo tun; }
+    _psiphon_tun_check() { return 0; }
+    gemini_result=0
+    curl() {
+        case "$*" in
+            *'--interface 10.9.1.2'*api.ipify.org*) printf '203.0.113.55\n' ;;
+            *youtube.com*) printf '200\n' ;;
+            *) return 1 ;;
+        esac
+    }
+    audit_out=$(audit_live)
+    grep -Fq 'IP выхода Psiphon · 203.0.113.55.' <<< "$audit_out"
+    [[ $(wc -l < "$fixture/gemini-calls") -eq 3 ]]
+)
+
 printf '%s\n' 'Проверены диагностика DNS, Certbot, TrafficGuard, аудит, версии и состав снимка.'
 
 # JSON must be read-only even when the daemon is stopped. An unhealthy unit must

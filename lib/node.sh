@@ -42,7 +42,7 @@ _node_owns_listeners() {
 
 node_preflight() {
     local current_port owner listeners
-    if ! _node_owned_config && _node_compose_paths >/dev/null; then
+    if [[ ${ADOPT_EXTERNAL_NODE:-no} != yes ]] && ! _node_owned_config && _node_compose_paths >/dev/null; then
         fail "Найдена сторонняя нода в /opt/remnanode. См. раздел о существующей ноде в документации."
         return 1
     fi
@@ -64,14 +64,14 @@ node_preflight() {
             return 1
         fi
         owner=$(_node_docker container inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' remnanode 2>/dev/null) || owner=""
-        if [[ -n $owner && $owner != "$_node_project" ]] ||
-            { [[ -z $owner ]] && _node_docker container inspect remnanode >/dev/null 2>&1; }; then
+        if [[ ${ADOPT_EXTERNAL_NODE:-no} != yes ]] && { [[ -n $owner && $owner != "$_node_project" ]] ||
+            { [[ -z $owner ]] && _node_docker container inspect remnanode >/dev/null 2>&1; }; }; then
             fail "Найден сторонний контейнер remnanode. См. раздел о существующей ноде в документации."
             return 1
         fi
     fi
     listeners=$(ss -H -ltnp "sport = :$NODE_PORT") || return 1
-    if [[ -n $listeners ]] && { [[ $current_port != "$NODE_PORT" ]] || ! _node_owns_listeners "$listeners"; }; then
+    if [[ -n $listeners ]] && { [[ $current_port != "$NODE_PORT" && ${ADOPT_EXTERNAL_NODE:-no} != yes ]] || ! _node_owns_listeners "$listeners"; }; then
         fail "Порт ноды $NODE_PORT уже занят."
         return 1
     fi
@@ -386,8 +386,97 @@ node_prepare_image() {
     _node_ensure_image_cached "$image"
 }
 
+_node_adopted_backup_file() {
+    printf '%s/adopted-node-backup.json\n' "$STATE_DIR"
+}
+
+_node_external_read_secret() {
+    local secret=''
+    command -v docker >/dev/null 2>&1 || return 1
+    secret=$(_node_docker container inspect --format '{{range .Config.Env}}{{println .}}{{end}}' remnanode 2>/dev/null |
+        awk -F= '$1 == "SECRET_KEY" { sub(/^[^=]*=/, ""); print; exit }') || return 1
+    [[ -n $secret && $secret != *[[:space:]]* ]] || return 1
+    printf '%s\n' "$secret"
+}
+
+_node_restore_adopted_backup() {
+    local file id backup restart running current_name owner
+    file=$(_node_adopted_backup_file)
+    [[ -f $file && ! -L $file ]] || return 0
+    command -v docker >/dev/null 2>&1 || return 1
+    id=$(jq -er '.id | strings | select(test("^[a-f0-9]{12,64}$"))' "$file") || return 1
+    backup=$(jq -er '.backup | strings | select(test("^remnanode-legacy-[a-f0-9]{12}$"))' "$file") || return 1
+    restart=$(jq -er '.restart | strings | select(test("^(no|always|unless-stopped|on-failure(:[0-9]+)?)$"))' "$file") || return 1
+    running=$(jq -er '.running | strings | select(. == "true" or . == "false")' "$file") || return 1
+    owner=$(_node_docker container inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' remnanode 2>/dev/null || :)
+    if [[ $owner == "$_node_project" ]]; then
+        _node_docker container rm --force remnanode >/dev/null || return 1
+    fi
+    if ! current_name=$(_node_docker container inspect --format '{{.Name}}' "$id" 2>/dev/null); then
+        rm -f -- "$file"
+        return 0
+    fi
+    if [[ $current_name == "/$backup" ]]; then
+        _node_docker container rename "$id" remnanode >/dev/null || return 1
+    elif [[ $current_name != /remnanode ]]; then
+        return 1
+    fi
+    _node_docker container update --restart="$restart" "$id" >/dev/null || return 1
+    if [[ $running == true ]] &&
+       [[ $(_node_docker container inspect --format '{{.State.Running}}' "$id" 2>/dev/null) != true ]]; then
+        _node_docker container start "$id" >/dev/null || return 1
+    fi
+    rm -f -- "$file"
+    warn 'Восстановлен исходный внешний контейнер remnanode.'
+}
+
+_node_cleanup_adopted_backup() {
+    local file id backup current_name
+    file=$(_node_adopted_backup_file)
+    [[ -f $file && ! -L $file ]] || return 0
+    if command -v docker >/dev/null 2>&1 &&
+       id=$(jq -er '.id | strings | select(test("^[a-f0-9]{12,64}$"))' "$file" 2>/dev/null) &&
+       backup=$(jq -er '.backup | strings | select(test("^remnanode-legacy-[a-f0-9]{12}$"))' "$file" 2>/dev/null); then
+        current_name=$(_node_docker container inspect --format '{{.Name}}' "$id" 2>/dev/null || :)
+        if [[ $current_name == "/$backup" ]]; then
+            _node_docker container rm --force "$id" >/dev/null 2>&1 ||
+                warn "Не удалось удалить старый контейнер $backup."
+        fi
+    fi
+    rm -f -- "$file"
+}
+
+_node_adopt_external_handover() {
+    local ext_id ext_owner ext_restart ext_running ext_backup tmp file
+    command -v docker >/dev/null 2>&1 || return 0
+    ext_id=$(_node_docker container inspect --format '{{.Id}}' remnanode 2>/dev/null) || return 0
+    [[ $ext_id =~ ^[a-f0-9]{12,64}$ ]] || return 0
+    ext_owner=$(_node_docker container inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$ext_id" 2>/dev/null) || ext_owner=''
+    [[ $ext_owner != "$_node_project" ]] || return 0
+    ext_restart=$(_node_docker container inspect --format \
+        '{{.HostConfig.RestartPolicy.Name}}{{if and (eq .HostConfig.RestartPolicy.Name "on-failure") (gt .HostConfig.RestartPolicy.MaximumRetryCount 0)}}:{{.HostConfig.RestartPolicy.MaximumRetryCount}}{{end}}' \
+        "$ext_id" 2>/dev/null) || ext_restart='no'
+    ext_restart=${ext_restart:-no}
+    ext_running=$(_node_docker container inspect --format '{{.State.Running}}' "$ext_id" 2>/dev/null) || ext_running='false'
+    ext_backup="remnanode-legacy-${ext_id:0:12}"
+    file=$(_node_adopted_backup_file)
+    tmp=$(mktemp "$STATE_DIR/.adopted-node.XXXXXX") || return 1
+    if ! jq -n --arg id "$ext_id" --arg backup "$ext_backup" --arg restart "$ext_restart" --arg running "$ext_running" \
+        '{id:$id,backup:$backup,restart:$restart,running:$running}' > "$tmp" ||
+        ! chmod 0600 "$tmp" || ! mv -f -- "$tmp" "$file"; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+    if ! _node_docker container update --restart=no "$ext_id" >/dev/null ||
+        { [[ $ext_running == true ]] && ! _node_docker container stop "$ext_id" >/dev/null; } ||
+        ! _node_docker container rename "$ext_id" "$ext_backup" >/dev/null; then
+        _node_restore_adopted_backup || warn 'Не удалось вернуть исходный контейнер remnanode после сбоя переноса.'
+        return 1
+    fi
+}
+
 node_apply() {
-    local image=${1:-${NODE_SELECTED_IMAGE:-}} version
+    local image=${1:-${NODE_SELECTED_IMAGE:-}} version adopted=no
     node_preflight || return 1
     if [[ -z $image ]]; then
         image=$(node_release_image "${NODE_VERSION:-latest}") || return 1
@@ -399,8 +488,22 @@ node_apply() {
     install -d -m 0700 "$NODE_DIR" || return 1
     _node_render_compose "$image" || return 1
     _node_compose config --quiet || return 1
-    _node_compose up --detach --no-deps --pull never --no-build remnanode || return 1
-    _node_wait_ready || return 1
+    if [[ ${ADOPT_EXTERNAL_NODE:-no} == yes ]]; then
+        _node_adopt_external_handover || return 1
+        if [[ -f $(_node_adopted_backup_file) ]]; then adopted=yes; fi
+    fi
+    if ! _node_compose up --detach --no-deps --pull never --no-build remnanode || ! _node_wait_ready; then
+        if [[ $adopted == yes && ${REMNA_IN_TRANSACTION:-no} != yes ]]; then
+            _node_restore_adopted_backup || warn 'Не удалось вернуть исходный контейнер remnanode.'
+        fi
+        return 1
+    fi
+    if [[ $adopted == yes ]]; then
+        if [[ ${REMNA_IN_TRANSACTION:-no} != yes ]]; then
+            _node_cleanup_adopted_backup
+        fi
+        info 'Внешний контейнер remnanode переведён под управление Remna Node Setup.'
+    fi
     info "Служебный порт ноды $NODE_PORT слушает. Проверьте подключение в панели Remnawave."
 }
 
@@ -691,6 +794,7 @@ node_external_update() (
     fi
     if ! _node_trusted_project_path "$dir" || ! cd -- "$dir"; then
         fail 'Для обслуживания нужен каталог Compose под управлением root.'
+        info 'Переведите ноду под управление Remna Node Setup в [1] → [1] «Всё под ключ» (или [1] → [2]).'
         return 1
     fi
     if [[ -n $env_files ]]; then

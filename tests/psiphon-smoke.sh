@@ -15,7 +15,7 @@ _psiphon_gemini_check=$fixture/gemini-check
 
 [[ $(_psiphon_region auto) == "" && $(_psiphon_region de) == DE && $(_psiphon_region 'ca, nl, de') == 'CA,NL,DE' ]]
 if _psiphon_region 'DE; echo x' 2>/dev/null || _psiphon_region NL,NL 2>/dev/null; then exit 1; fi
-[[ $PSIPHON_UPSTREAM_VERSION == 1.9 && $PSIPHON_IMAGE == *@sha256:3cf186a38868eb89d23c6c53357565df935dd91a50dec1117e44fab29262aedc ]]
+[[ $PSIPHON_UPSTREAM_VERSION == 2.1 && $PSIPHON_IMAGE == *@sha256:3cf186a38868eb89d23c6c53357565df935dd91a50dec1117e44fab29262aedc ]]
 _node_docker() { printf '%s\n' "$test_bindings"; }
 test_bindings='{"1080/tcp":[{"HostIp":"127.0.0.1","HostPort":"1080"}]}'
 _psiphon_port_bindings_ok 1080
@@ -45,6 +45,16 @@ if _psiphon_port_bindings_ok 1080; then exit 1; fi
     if _psiphon_port_owner_ok 1080; then exit 1; fi
     test_addr='127.0.0.1:1080' test_pid=9999
     if _psiphon_port_owner_ok 1080; then exit 1; fi
+    # Packet mode (2.1) must have ZERO listening TCP sockets owned by vps-psiphon.
+    printf 'MODE=packet\nTUN_DEV=vps-psiphon\nTUN_ADDR=10.9.1.2\nTUN_TABLE=5101\n' > "$_psiphon_environment"
+    _psiphon_tun_tool=/bin/true
+    test_addr='127.0.0.1:1080' test_pid=9999
+    _psiphon_port_bindings_ok 0
+    test_addr='127.0.0.1:1080' test_pid=4242
+    if _psiphon_port_bindings_ok 0; then exit 1; fi
+    _psiphon_tun_tool=/bin/false
+    test_addr='127.0.0.1:1080' test_pid=9999
+    if _psiphon_port_bindings_ok 0; then exit 1; fi
     rm -f "$_psiphon_environment"
 )
 
@@ -57,11 +67,11 @@ ss() {
 wizard_input() { "$3" "$2"; }
 managed=no external=no tun=yes
 psiphon_select_settings
-[[ $PSIPHON_REGION == NL,DE,CA,FR,US,SE,GB && $PSIPHON_PORT == 1080 ]]
+[[ $PSIPHON_REGION == NL,DE,CA,FR,US,SE,GB && $PSIPHON_PORT == 0 ]]
 busy=1080 psiphon_select_settings
-[[ $PSIPHON_PORT == 1081 ]]
+[[ $PSIPHON_PORT == 0 ]]
 busy=all psiphon_select_settings
-valid_port "$PSIPHON_PORT" && [[ $PSIPHON_PORT -gt 1090 ]] || exit 1
+[[ $PSIPHON_PORT == 0 ]]
 if tun=no psiphon_select_settings; then exit 1; fi
 printf "SOCKS_PORT=1081\nEGRESS_REGION=DE\n" > "$_psiphon_environment"
 _psiphon_external_endpoint() { [[ $1 == 1081 ]]; }
@@ -70,6 +80,12 @@ psiphon_select_settings
 [[ $PSIPHON_REGION == DE && $PSIPHON_PORT == 1081 ]]
 psiphon_apply_settings DE 1081
 if psiphon_apply_settings DE 1080 2>/dev/null; then exit 1; fi
+printf "MODE=packet\nTUN_DEV=vps-psiphon\nEGRESS_REGION=NL\n" > "$_psiphon_environment"
+_psiphon_external_endpoint() { [[ $1 == 0 ]]; }
+psiphon_select_settings
+[[ $PSIPHON_REGION == NL && $PSIPHON_PORT == 0 ]]
+psiphon_apply_settings NL 0
+printf "SOCKS_PORT=1081\nEGRESS_REGION=DE\n" > "$_psiphon_environment"
 
 active() { printf '%s\n' "$running"; }
 enabled() { printf '%s\n' "$running"; }
@@ -82,13 +98,13 @@ psiphon_update
 [[ ! -e $fixture/install ]]
 printf '{"region":"DE","port":1081}\n' > "$fixture/psiphon.json"
 psiphon_select_settings
-[[ $PSIPHON_PORT == 1081 ]]
+[[ $PSIPHON_PORT == 0 ]]
 running=yes
 psiphon_update
-[[ $(< "$fixture/install") == 'DE,CA,FR,US,SE,GB,NL 1081' ]]
+[[ $(< "$fixture/install") == 'DE,CA,FR,US,SE,GB,NL 0' ]]
 echo 'NL,DE,CA' > "$fixture/psiphon-regions"
 psiphon_update
-[[ $(< "$fixture/install") == 'DE,CA,NL 1081' ]]
+[[ $(< "$fixture/install") == 'DE,CA,NL 0' ]]
 
 # A manual check forwards the upstream output and exit code exactly once.
 printf "REMNA_TUN=1\nREGION_POOL='NL DE'\n" >> "$_psiphon_environment"
@@ -128,4 +144,4 @@ echo "$now gemini: ok" >> "$log"
 report | jq -e '.verdict == "native_reply"' >/dev/null
 printf 'EGRESS_REGION=bad\n' > "$_psiphon_environment"
 if _psiphon_env_region 2>/dev/null; then exit 1; fi
-echo 'Psiphon 1.9 defaults, compatibility, manual check and status OK'
+echo 'Psiphon 2.1 defaults, packet mode, compatibility, manual check and status OK'

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# vps-psiphon 1.9, instance 1 only. Never replace a foreign route or rule.
+# vps-psiphon 2.1, instance 1 only. Never replace a foreign route or rule.
 set -euo pipefail
 dev=vps-psiphon
 addr=10.9.1.2
