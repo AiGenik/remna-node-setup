@@ -128,7 +128,7 @@ _ssh_interactive_setup_body() {
     done
 
     if [[ $has_port_flag != yes ]]; then
-        detected_port=$(ssh -G "$destination" 2>/dev/null | awk '$1 == "port" {print $2; exit}') || detected_port=22
+        detected_port=$(ssh -G "$destination" 2>/dev/null | awk '$1 == "port" && !found {print $2; found=1}') || detected_port=22
         if ! _ssh_has_host_alias "${destination#*@}"; then
             while :; do
                 printf '  \033[1mПорт SSH ноды\033[0m [%s] → ' "${detected_port:-22}"

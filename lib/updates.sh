@@ -307,7 +307,7 @@ show_versions() {
     for pkg in nginx certbot ufw fail2ban docker-ce; do
         pkg_cur=$(apt_installed_version "$pkg" 2>/dev/null || :)
         [[ -n $pkg_cur ]] || continue
-        pkg_lat=$(LC_ALL=C apt-cache policy "$pkg" 2>/dev/null | awk '$1 == "Candidate:" {print $2; exit}') || pkg_lat=''
+        pkg_lat=$(LC_ALL=C apt-cache policy "$pkg" 2>/dev/null | awk '$1 == "Candidate:" && !found {print $2; found=1}') || pkg_lat=''
         if [[ -z $pkg_lat || $pkg_lat == '(none)' ]]; then
             pkg_lat='-'
             pkg_status='нет кеша apt'

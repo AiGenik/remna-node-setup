@@ -174,8 +174,23 @@ JSON
     mv -- "$fixture/pinned-node.json" "$CONFIG_DIR/node.json"
     _node_owned_config() { return 1; }
     _node_external_inspect() { _NODE_EXT_VERSION=latest; }
+    # Verify show_versions reads apt-cache policy cleanly without SIGPIPE under pipefail.
+    apt_installed_version() { [[ $1 == nginx ]] && printf '1.24.0-2ubuntu7.23\n'; }
+    apt-cache() {
+        [[ $1 == policy && $2 == nginx ]] || return 1
+        printf 'nginx:\n  Installed: 1.24.0-2ubuntu7.23\n  Candidate: 1.24.0-2ubuntu7.23\n  Version table:\n'
+        printf '     500 http://archive.ubuntu.com/ubuntu noble/main amd64 Packages\n%.0s' {1..2500}
+    }
+    dpkg() {
+        [[ $1 == --compare-versions ]] || return 2
+        case "$3" in
+            lt|gt) [[ $2 != "$4" ]] ;;
+            *) return 1 ;;
+        esac
+    }
     versions=$(show_versions)
     grep -Eq 'Remnawave Node / Xray[[:space:]]+latest[[:space:]]+9\.3\.4[[:space:]]+внешний$' <<< "$versions"
+    grep -Eq 'nginx[[:space:]]+1\.24\.0-2ubuntu7\.23[[:space:]]+1\.24\.0-2ubuntu7\.23[[:space:]]+✓ актуален$' <<< "$versions"
 )
 
 # Existing distribution engines should gain their own Compose plugin without
