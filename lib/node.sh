@@ -5,7 +5,7 @@ _node_apt_key=/etc/apt/keyrings/remna-node-setup-docker.asc
 _node_apt_source=/etc/apt/sources.list.d/remna-node-setup-docker.sources
 
 _node_docker() {
-    env -u DOCKER_HOST -u DOCKER_CONTEXT docker --host unix:///var/run/docker.sock "$@"
+    env -u DOCKER_HOST -u DOCKER_CONTEXT docker --host unix:///var/run/docker.sock "$@" 9<&-
 }
 
 _node_owned_config() {
@@ -122,9 +122,12 @@ node_prepare_docker() {
         rm -rf -- "$key_dir"
         return 1
     fi
-    fingerprint=$(gpg --batch --homedir "$key_dir" --with-colons --show-keys "$key_dir/key.asc" 2>/dev/null |
+    fingerprint=$(gpg --batch --homedir "$key_dir" --with-colons --show-keys "$key_dir/key.asc" 9<&- 2>/dev/null |
         awk -F: '$1 == "pub" { primary = 1; next } primary && $1 == "fpr" { print $10; primary = 0 }') ||
         fingerprint=""
+    if command -v gpgconf >/dev/null 2>&1; then
+        gpgconf --homedir "$key_dir" --kill all 9<&- >/dev/null 2>&1 || :
+    fi
     if [[ $fingerprint != 9DC858229FC7DD38854AE2D88D81803C0EBFCD88 ]]; then
         rm -rf -- "$key_dir"
         fail "Отпечаток ключа репозитория Docker отличается от ожидаемого."

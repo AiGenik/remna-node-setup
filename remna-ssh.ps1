@@ -438,7 +438,7 @@ def check_tls(port):
         conn = socket.create_connection((host, int(port)), timeout=4)
     except socket.gaierror:
         return "dns"
-    except TimeoutError:
+    except (TimeoutError, socket.timeout):
         return "tcp_timeout"
     except ConnectionRefusedError:
         return "refused"
@@ -451,7 +451,7 @@ def check_tls(port):
         try:
             with context.wrap_socket(conn, server_hostname=host):
                 return "ok"
-        except TimeoutError:
+        except (TimeoutError, socket.timeout):
             return "tls_timeout"
         except (OSError, ValueError):
             return "tls_error"
@@ -462,7 +462,7 @@ def check_tcp_open(port):
             return "ok"
     except socket.gaierror:
         return "dns"
-    except TimeoutError:
+    except (TimeoutError, socket.timeout):
         return "tcp_timeout"
     except ConnectionRefusedError:
         return "refused"
@@ -477,7 +477,7 @@ def check_udp(port):
             conn.sendto(body, (host, int(port)))
             reply, _ = conn.recvfrom(len(body) + 128)
             return "ok" if reply == body else "incomplete"
-    except TimeoutError:
+    except (TimeoutError, socket.timeout):
         return "udp_timeout"
     except OSError:
         return "unreachable"

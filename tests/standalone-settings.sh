@@ -15,6 +15,8 @@ source "$PROJECT_DIR/lib/standalone.sh"
 
 CONFIG_DIR=$(mktemp -d)
 STATE_DIR=$CONFIG_DIR
+# shellcheck disable=SC2034 # Used by security_ensure_ntp in lib/security.sh.
+TIMESYNCD_CONF_DIR=$CONFIG_DIR/timesyncd.conf.d
 trap 'rm -rf -- "$CONFIG_DIR"' EXIT
 UI_INTERACTIVE=no
 UFW_MODE=inactive

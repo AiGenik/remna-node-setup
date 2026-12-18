@@ -75,13 +75,13 @@ systemctl() {
         'show -p LoadState --value '*) echo loaded ;;
         daemon-reload) echo reload >> "$TEST_TRACE" ;;
         'enable --now vps-psiphon-watchdog.timer')
-            [[ ! -e $_psiphon_watchdog_dir/watchdog && ! -e $_psiphon_watchdog_dir/gemini-check &&
-                ! -e $_psiphon_watchdog_dropin && -s $_psiphon_watchdog_timer_dropin ]] || return 1
+            [[ -x $_psiphon_watchdog_dir/watchdog && ! -e $_psiphon_watchdog_dir/gemini-check &&
+                -x $_psiphon_tun_tool && -s $_psiphon_watchdog_dropin && -s $_psiphon_watchdog_timer_dropin ]] || return 1
             touch "$fixture/timer-active"
             echo enabled >> "$TEST_TRACE" ;;
         'restart vps-psiphon-watchdog.timer')
-            [[ ! -e $_psiphon_watchdog_dir/watchdog && ! -e $_psiphon_watchdog_dir/gemini-check &&
-                ! -e $_psiphon_watchdog_dropin && -s $_psiphon_watchdog_timer_dropin ]] || return 1
+            [[ -x $_psiphon_watchdog_dir/watchdog && ! -e $_psiphon_watchdog_dir/gemini-check &&
+                -x $_psiphon_tun_tool && -s $_psiphon_watchdog_dropin && -s $_psiphon_watchdog_timer_dropin ]] || return 1
             touch "$fixture/timer-active"
             echo restarted >> "$TEST_TRACE" ;;
         'is-active --quiet vps-psiphon-watchdog.timer'|'is-enabled --quiet vps-psiphon-watchdog.timer')
@@ -135,7 +135,8 @@ grep -Fxq "REGION_POOL='NL DE CA FR US SE GB'" "$_psiphon_environment"
 grep -Fxq 'FAIL_THRESHOLD=1' "$_psiphon_environment"
 grep -Fxq 'OnActiveSec=60s' "$_psiphon_watchdog_timer_dropin"
 grep -Fxq 'OnUnitInactiveSec=60s' "$_psiphon_watchdog_timer_dropin"
-[[ ! -e $_psiphon_watchdog_dir/watchdog && ! -e $_psiphon_watchdog_dropin ]]
+cmp "$PROJECT_DIR/lib/psiphon-native.bash" "$_psiphon_watchdog_dir/watchdog"
+cmp "$PROJECT_DIR/lib/psiphon-tun.bash" "$_psiphon_tun_tool"
 jq -e '.version=="1.9" and .port==1081' "$fixture/psiphon.json" >/dev/null
 
 # An upstream rotation must not cause another installation.
@@ -186,12 +187,15 @@ grep -Fxq "DENY_REGIONS='RU BY'" "$_psiphon_environment"
 [[ ! -e $_psiphon_watchdog_dir/gemini-check && -e $fixture/timer-active ]]
 jq -e '.version=="1.9" and .port==1081' "$fixture/psiphon.json" >/dev/null
 [[ ! -e $_psiphon_watchdog_state ]]
-# Refresh an earlier 1.9 TUN build in place, cleaning up legacy wrapper files.
+# Refresh an earlier 1.9 TUN build (including a dropin-less 1.4.5 layout) in place.
 : > "$TEST_TRACE"
+rm -f "$_psiphon_watchdog_dropin" "$_psiphon_tun_tool"
 mkdir -p "$_psiphon_watchdog_dir"
 printf 'previous TUN launcher' > "$_psiphon_watchdog_dir/watchdog"
 printf 'previous TUN copy' > "$_psiphon_watchdog_dir/gemini-check"
 psiphon_update
 diff -u <(printf 'reload\nrestarted\n') "$TEST_TRACE"
-[[ ! -e $_psiphon_watchdog_dir/watchdog && ! -e $_psiphon_watchdog_dir/gemini-check ]]
-echo 'TUN installation, 1.3 migration, native timer, turbo, idempotency and rollback OK'
+[[ ! -e $_psiphon_watchdog_dir/gemini-check ]]
+cmp "$PROJECT_DIR/lib/psiphon-native.bash" "$_psiphon_watchdog_dir/watchdog"
+cmp "$PROJECT_DIR/lib/psiphon-tun.bash" "$_psiphon_tun_tool"
+echo 'TUN installation, 1.3/1.4.5 migration, native timer, turbo, idempotency and rollback OK'

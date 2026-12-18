@@ -450,11 +450,17 @@ _psiphon_install_watchdog() (
         return 1
     fi
     _psiphon_native_files || { fail 'Штатные файлы Psiphon 1.9 не прошли проверку.'; return 1; }
+    cp "$PROJECT_DIR/lib/psiphon-native.bash" "$stage/watchdog" || return 1
+    printf '[Service]\nExecStart=\nExecStart=%s/watchdog\n' "$_psiphon_watchdog_dir" > "$stage/dropin" || return 1
     printf '%s\n' '[Timer]' 'OnBootSec=' 'OnUnitActiveSec=' 'OnActiveSec=60s' \
         'OnUnitInactiveSec=60s' 'AccuracySec=5s' > "$stage/timer" || return 1
     for path in "$_psiphon_watchdog_dir" "${_psiphon_watchdog_dropin%/*}" "${_psiphon_watchdog_timer_dropin%/*}" "${paths[@]}"; do
         [[ ! -L $path ]] || { fail "Обнаружена сторонняя ссылка $path."; return 1; }
     done
+    if [[ -e $_psiphon_watchdog_dropin ]] && ! cmp -s "$stage/dropin" "$_psiphon_watchdog_dropin"; then
+        fail "Обнаружены внешние настройки systemd в $_psiphon_watchdog_dropin."
+        return 1
+    fi
     if [[ -e $_psiphon_watchdog_timer_dropin ]] && ! cmp -s "$stage/timer" "$_psiphon_watchdog_timer_dropin"; then
         fail "Обнаружены внешние настройки systemd в $_psiphon_watchdog_timer_dropin."
         return 1
@@ -465,23 +471,35 @@ _psiphon_install_watchdog() (
         fail 'Обнаружены сторонние проверки или настройки служб Psiphon.'
         return 1
     fi
-    if [[ $(_psiphon_transport) != tun ]]; then
+    if [[ $(_psiphon_transport) != tun || -L $_psiphon_tun_tool ]]; then
         fail 'Для штатной проверки требуется режим TUN.'
         return 1
     fi
-    if _psiphon_launch_matches "$launch" "$_psiphon_upstream_watchdog" &&
-        [[ ! -e ${paths[0]} && ! -e ${paths[1]} && ! -e ${paths[2]} ]] &&
-        cmp -s "$stage/timer" "${paths[3]}"; then
+    if [[ -e $_psiphon_tun_tool ]] &&
+        { [[ ! -x $_psiphon_tun_tool ]] || ! cmp -s "$PROJECT_DIR/lib/psiphon-tun.bash" "$_psiphon_tun_tool"; }; then
+        fail 'Локальная настройка TUN изменена.'
+        return 1
+    fi
+    if _psiphon_launch_matches "$launch" "${paths[0]}" &&
+        cmp -s "$stage/watchdog" "${paths[0]}" && [[ ! -e ${paths[1]} ]] &&
+        [[ -x $_psiphon_tun_tool ]] && cmp -s "$PROJECT_DIR/lib/psiphon-tun.bash" "$_psiphon_tun_tool" &&
+        cmp -s "$stage/dropin" "${paths[2]}" && cmp -s "$stage/timer" "${paths[3]}" &&
+        [[ -x ${paths[0]} ]]; then
         return 0
     fi
     if systemctl is-active --quiet "$_psiphon_timer"; then restart_timer=yes; fi
+    paths+=("$_psiphon_tun_tool")
     path_snapshot "$stage" "${paths[@]}" || return 1
-    if mkdir -p -- "${_psiphon_watchdog_timer_dropin%/*}" &&
-        rm -f -- "${paths[0]}" "${paths[1]}" "${paths[2]}" "$_psiphon_tun_tool" &&
+    if mkdir -p -- "$_psiphon_watchdog_dir" "${_psiphon_watchdog_dropin%/*}" "${_psiphon_watchdog_timer_dropin%/*}" &&
+        _psiphon_publish_watchdog_file "$PROJECT_DIR/lib/psiphon-tun.bash" "$_psiphon_tun_tool" 0755 &&
+        _psiphon_publish_watchdog_file "$stage/watchdog" "${paths[0]}" 0755 &&
+        rm -f -- "${paths[1]}" &&
+        _psiphon_publish_watchdog_file "$stage/dropin" "${paths[2]}" 0644 &&
         _psiphon_publish_watchdog_file "$stage/timer" "${paths[3]}" 0644 && systemctl daemon-reload &&
         launch=$(systemctl show -p ExecStart --value "$_psiphon_watchdog") &&
-        _psiphon_unit_layout && _psiphon_launch_matches "$launch" "$_psiphon_upstream_watchdog" &&
-        cmp -s "$stage/timer" "${paths[3]}" &&
+        _psiphon_unit_layout && _psiphon_launch_matches "$launch" "${paths[0]}" &&
+        cmp -s "$stage/watchdog" "${paths[0]}" && [[ ! -e ${paths[1]} ]] &&
+        cmp -s "$stage/dropin" "${paths[2]}" && cmp -s "$stage/timer" "${paths[3]}" &&
         { [[ $restart_timer == no ]] || systemctl restart "$_psiphon_timer"; }; then
         return 0
     fi
@@ -529,7 +547,7 @@ _psiphon_rollback_install() {
         _node_docker container rm --force vps-psiphon >/dev/null || errors=1
     fi
     if [[ ${adding_tun:-no} == yes ]]; then
-        bash "$PROJECT_DIR/lib/psiphon-tun.bash" down || errors=1
+        bash "$PROJECT_DIR/lib/psiphon-tun.bash" cleanup || errors=1
     fi
     path_restore "$backup" "${_psiphon_install_paths[@]}" || errors=1
     systemctl daemon-reload || errors=1
@@ -562,6 +580,7 @@ _psiphon_finish_install() {
 }
 
 _psiphon_install() (
+    set -o pipefail
     local region=$1 port=$2 mode=${3:-configure} managed=no stage path listeners touched=no extras
     local old_active=no old_enabled=no old_timer_active=no old_timer_enabled=no
     local installed old_version old_commit old_image guard_fd deny country previous_transport adding_tun=no
@@ -660,22 +679,28 @@ _psiphon_install() (
         _psiphon_prepare_tun || return 1
         adding_tun=yes
     fi
-    _psiphon_install_paths+=("$_psiphon_watchdog_state")
+    _psiphon_install_paths+=("$_psiphon_watchdog_state" "${_psiphon_watchdog_state%.state}.seen")
     path_snapshot "$stage" "${_psiphon_install_paths[@]}" || return 1
     touched=yes
     if [[ $old_timer_active == yes ]]; then systemctl stop "$_psiphon_timer" || return 1; fi
+    if [[ $(active "$_psiphon_watchdog") == yes ]]; then systemctl stop "$_psiphon_watchdog" || return 1; fi
+    if [[ -e $_psiphon_watchdog_timer_dropin ]]; then
+        rm -f -- "$_psiphon_watchdog_timer_dropin" && systemctl daemon-reload || return 1
+    fi
     # The old generated watchdog used a different format. The upstream script
     # sources this file as shell code. Start with empty counters on migration.
     if [[ $managed == yes && $previous_transport != tun ]]; then
         rm -f -- "$_psiphon_watchdog_state" || return 1
     fi
     [[ ! -L $_psiphon_watchdog_dir && ! -L $_psiphon_tun_tool ]] || return 1
+    mkdir -p -- "$_psiphon_watchdog_dir" || return 1
+    _psiphon_publish_watchdog_file "$PROJECT_DIR/lib/psiphon-tun.bash" "$_psiphon_tun_tool" 0755 || return 1
 
     info "Настраивается Psiphon $PSIPHON_UPSTREAM_VERSION с TUN."
     if ! env -u DOCKER_HOST -u DOCKER_CONTEXT -u BASH_ENV -u ENV -u NAME -u HTTP_PORT -u DEVICE_REGION \
         bash "$stage/upstream.sh" --region "$region" --socks-port "$port" --bind-loopback \
         --bulk-test-mb 0 --impersonate-gemini --turbo --no-http --tunnel-pool 1 --image "$PSIPHON_IMAGE" \
-        "${deny_args[@]}" > "$stage/install.log" 2>&1; then
+        "${deny_args[@]}" 9<&- {guard_fd}>&- 2>&1 | tee "$stage/install.log"; then
         tail -n 10 -- "$stage/install.log" >&2
         return 1
     fi
@@ -827,7 +852,9 @@ psiphon_status_json() {
         pool=$(_psiphon_env_pool) || pool=''
         if [[ -n $pool ]]; then region_mode=list; fi
         launch=$(systemctl show -p ExecStart --value "$_psiphon_watchdog" 2>/dev/null) || launch=''
-        if _psiphon_launch_matches "$launch" "$_psiphon_upstream_watchdog" && _psiphon_native_files; then
+        if { { _psiphon_launch_matches "$launch" "$_psiphon_watchdog_dir/watchdog" &&
+               cmp -s "$PROJECT_DIR/lib/psiphon-native.bash" "$_psiphon_watchdog_dir/watchdog"; } ||
+             _psiphon_launch_matches "$launch" "$_psiphon_upstream_watchdog"; } && _psiphon_native_files; then
             log=/var/log/vps-psiphon-watchdog.log
             started=$(_psiphon_started) || started=''
         fi

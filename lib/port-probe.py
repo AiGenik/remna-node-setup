@@ -1,6 +1,7 @@
 import asyncio
 import ipaddress
 import json
+import os
 import secrets
 import shlex
 import socket
@@ -80,7 +81,7 @@ def check_outbound(ips, probe_ports=(443, 80, 22, 2222)):
                 elapsed_ms = int((time.monotonic() - started) * 1000)
                 reachable = True
                 break
-            except TimeoutError:
+            except (TimeoutError, socket.timeout):
                 last_err = "таймаут (пакеты не возвращаются)"
             except OSError as exc:
                 last_err = exc.strerror or str(exc)
@@ -102,16 +103,30 @@ async def probe(host, sources, ports, seconds=SECONDS, *, ticket=None, tls_port=
     payload = ack * 128
     servers = {}
     udp_transports = {}
+    active_writers = set()
     connected = set()
     received = set()
     passed = set()
     udp_passed = set()
     observed_sources = set()
+    unexpected_sources = set()
+    superseded = False
     tls_ok = False
     done = asyncio.Event()
+    session_id = os.environ.get("UI_MENU_SESSION_ID")
+    session_path = os.environ.get("UI_MENU_SESSION_PATH")
     bind_addresses = sorted({"::" if ip.version == 6 else "0.0.0.0" for ip in sources})
     if auto_source:
         bind_addresses = ["0.0.0.0", "::"]
+
+    def session_active():
+        if not session_id or not session_path:
+            return True
+        try:
+            with open(session_path, encoding="ascii") as marker:
+                return marker.readline().rstrip("\n") == session_id
+        except OSError:
+            return True
 
     def maybe_done():
         if passed == set(servers) and udp_passed == set(udp_transports):
@@ -130,7 +145,10 @@ async def probe(host, sources, ports, seconds=SECONDS, *, ticket=None, tls_port=
                 remote = ipaddress.ip_address(addr[0])
                 if isinstance(remote, ipaddress.IPv6Address) and remote.ipv4_mapped:
                     remote = remote.ipv4_mapped
-                if (not auto_source and remote not in sources) or data != payload:
+                if data != payload:
+                    return
+                if not auto_source and remote not in sources:
+                    unexpected_sources.add(remote)
                     return
                 self.transport.sendto(payload, addr)
                 observed_sources.add(remote)
@@ -144,38 +162,48 @@ async def probe(host, sources, ports, seconds=SECONDS, *, ticket=None, tls_port=
 
     async def exchange(reader, writer, port):
         nonlocal tls_ok
+        active_writers.add(writer)
+
+        async def transfer():
+            nonlocal tls_ok
+            if await reader.readexactly(len(payload)) != payload:
+                return False
+            received.add(port)
+            writer.write(payload)
+            await writer.drain()
+            if await reader.readexactly(len(ack)) != ack:
+                return False
+            if verify_tls:
+                status = await reader.readexactly(1)
+                if status not in (b"+", b"-"):
+                    return False
+                tls_ok = tls_ok or status == b"+"
+            writer.write(b"+")
+            await writer.drain()
+            return True
+
         try:
             remote = ipaddress.ip_address(writer.get_extra_info("peername")[0])
             if isinstance(remote, ipaddress.IPv6Address) and remote.ipv4_mapped:
                 remote = remote.ipv4_mapped
             if not auto_source and remote not in sources:
+                if await asyncio.wait_for(reader.readexactly(len(payload)), 1.0) == payload:
+                    unexpected_sources.add(remote)
                 return
             if not auto_source:
                 connected.add(port)
-            async with asyncio.timeout(TRANSFER_SECONDS):
-                if await reader.readexactly(len(payload)) != payload:
-                    return
-                received.add(port)
-                writer.write(payload)
-                await writer.drain()
-                if await reader.readexactly(len(ack)) != ack:
-                    return
-                if verify_tls:
-                    status = await reader.readexactly(1)
-                    if status not in (b"+", b"-"):
-                        return
-                    tls_ok = tls_ok or status == b"+"
-                writer.write(b"+")
-                await writer.drain()
+            if not await asyncio.wait_for(transfer(), TRANSFER_SECONDS):
+                return
             observed_sources.add(remote)
             if port not in passed:
                 passed.add(port)
                 if ticket is None:
                     print(f"✓ {port}/tcp · обмен с {remote} прошёл", flush=True)
             maybe_done()
-        except (OSError, TimeoutError, asyncio.IncompleteReadError):
+        except (OSError, TimeoutError, asyncio.TimeoutError, asyncio.IncompleteReadError):
             pass
         finally:
+            active_writers.discard(writer)
             writer.close()
 
     try:
@@ -231,10 +259,20 @@ async def probe(host, sources, ports, seconds=SECONDS, *, ticket=None, tls_port=
             print(f"\nВыполните на сервере панели в течение {seconds} с (Ctrl+C — отмена):\n")
             print(f"python3 - {args} <<'REMNA_PROBE'\n{CLIENT}REMNA_PROBE", flush=True)
         if servers or udp_transports:
-            try:
-                await asyncio.wait_for(done.wait(), seconds)
-            except TimeoutError:
-                pass
+            deadline = time.monotonic() + seconds
+            while not done.is_set():
+                if not session_active():
+                    superseded = True
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                try:
+                    await asyncio.wait_for(done.wait(), min(0.25, remaining))
+                except (TimeoutError, asyncio.TimeoutError):
+                    pass
+        if superseded:
+            return False
         if ticket is not None:
             for port in ports:
                 mark = "✓" if port in passed else "×"
@@ -276,6 +314,8 @@ async def probe(host, sources, ports, seconds=SECONDS, *, ticket=None, tls_port=
                     continue
                 print(f"× {port}/udp · UDP-обмен не подтверждён: нет пакетов с разрешённого IP")
     finally:
+        for writer in list(active_writers):
+            writer.close()
         bound = [listener for listeners in servers.values() for listener in listeners]
         for server in bound:
             server.close()
@@ -283,6 +323,9 @@ async def probe(host, sources, ports, seconds=SECONDS, *, ticket=None, tls_port=
         for transports in udp_transports.values():
             for transport in transports:
                 transport.close()
+    if unexpected_sources:
+        mismatch = ", ".join(sorted(map(str, unexpected_sources)))
+        print(f"  × Тестовый пакет панели пришёл с другого IP ({mismatch}). Укажите его в «IP панели».")
     if auto_source and observed_sources:
         addresses = sorted(map(str, observed_sources))
         print(f"  Исходящий IP панели · {', '.join(addresses)}")

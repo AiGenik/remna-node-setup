@@ -121,8 +121,11 @@ PY
 traffic_guard_firewall_active() {
     security_ufw_active &&
         iptables -w -C ufw-before-input -j SCANNERS-BLOCK 2>/dev/null &&
-        ip6tables -w -C ufw6-before-input -j SCANNERS-BLOCK 2>/dev/null &&
-        iptables -w -C SCANNERS-BLOCK -m set --match-set SCANNERS-BLOCK-V4 src -j DROP 2>/dev/null &&
+        iptables -w -C SCANNERS-BLOCK -m set --match-set SCANNERS-BLOCK-V4 src -j DROP 2>/dev/null || return 1
+    if declare -F _security_ufw_ipv6_enabled >/dev/null && ! _security_ufw_ipv6_enabled; then
+        return 0
+    fi
+    ip6tables -w -C ufw6-before-input -j SCANNERS-BLOCK 2>/dev/null &&
         ip6tables -w -C SCANNERS-BLOCK -m set --match-set SCANNERS-BLOCK-V6 src -j DROP 2>/dev/null
 }
 

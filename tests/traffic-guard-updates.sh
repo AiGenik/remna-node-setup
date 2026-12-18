@@ -4,6 +4,8 @@ set -euo pipefail
 project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=lib/common.sh
 source "$project/lib/common.sh"
+# shellcheck source=lib/security.sh
+source "$project/lib/security.sh"
 # shellcheck source=lib/traffic-guard.sh
 source "$project/lib/traffic-guard.sh"
 
@@ -192,5 +194,18 @@ printf '%s\n' 'corrupt binary' > "$installed/traffic-guard"
 printf '%s\n' 'invalid download' > "$fixture/asset"
 reject_update
 [[ $(< "$installed/traffic-guard") == 'corrupt binary' ]]
+
+(
+    UFW_DEFAULT_FILE="$fixture/default-ufw"
+    iptables() {
+        [[ $* == '-w -C ufw-before-input -j SCANNERS-BLOCK' ||
+           $* == '-w -C SCANNERS-BLOCK -m set --match-set SCANNERS-BLOCK-V4 src -j DROP' ]]
+    }
+    ip6tables() { return 1; }
+    printf 'IPV6=yes\n' > "$UFW_DEFAULT_FILE"
+    if traffic_guard_firewall_active; then exit 1; fi
+    printf 'IPV6=no\n' > "$UFW_DEFAULT_FILE"
+    traffic_guard_firewall_active
+)
 
 printf '%s\n' 'TrafficGuard upstream update tests passed.'

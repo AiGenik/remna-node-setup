@@ -10,6 +10,13 @@ owned() {
     [[ -r /sys/class/net/$dev/ifalias && $(<"/sys/class/net/$dev/ifalias") == "$owner" &&
        -r /sys/class/net/$dev/tun_flags ]]
 }
+not_foreign() {
+    local alias=''
+    if [[ -r /sys/class/net/$dev/ifalias ]]; then
+        alias=$(<"/sys/class/net/$dev/ifalias")
+    fi
+    [[ -z $alias || $alias == "$owner" ]]
+}
 rules() {
     ip -j -4 rule show | jq -ce --argjson n "$table" --arg a "$addr" '
         [.[] | select(.priority == $n or (.table|tostring) == ($n|tostring) or .src == $a)]'
@@ -19,7 +26,7 @@ routes() {
         [.[] | select((.table|tostring) == ($n|tostring))]'
 }
 interface_ok() {
-    [[ -r /sys/class/net/$dev/tun_flags ]] || return 1
+    [[ -r /sys/class/net/$dev/tun_flags ]] && not_foreign || return 1
     ip -j -4 addr show dev "$dev" | jq -e --arg a "$addr" '
         .[0] | (.flags | index("UP") != null) and ([.addr_info[].local] == [$a])' >/dev/null || return 1
 }
@@ -78,5 +85,14 @@ case ${1:-} in
         ip -4 rule del from "$addr" lookup "$table" pref "$table"
         ip tuntap del dev "$dev" mode tun ||
             { ip -4 rule add from "$addr" lookup "$table" pref "$table"; exit 1; } ;;
+    cleanup)
+        if [[ -e /sys/class/net/$dev ]] && { [[ ! -r /sys/class/net/$dev/tun_flags ]] || ! not_foreign; }; then
+            bad 'конфигурация изменилась, удаление отменено'
+        fi
+        ip -4 rule del from "$addr" lookup "$table" pref "$table" 2>/dev/null || :
+        ip -4 route flush table "$table" 2>/dev/null || :
+        if [[ -e /sys/class/net/$dev ]]; then
+            ip tuntap del dev "$dev" mode tun
+        fi ;;
     *) exit 2 ;;
 esac

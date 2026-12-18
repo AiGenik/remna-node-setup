@@ -13,8 +13,30 @@ require_config() {
 }
 
 require_no_pending() {
+    local choice
     if [[ -n $(pending_id) ]]; then
         ui_network_confirmation
+        if [[ ${UI_INTERACTIVE:-no} != yes ]]; then
+            return 1
+        fi
+        printf '\n' >&2
+        info '  1  Подтвердить сеть этим SSH-сеансом и продолжить' >&2
+        info '  2  Откатить ожидающие сетевые изменения и продолжить' >&2
+        info '  0  Отмена' >&2
+        while choice=$(prompt '  Действие →' '0'); do
+            case "$choice" in
+                0) return 1 ;;
+                1)
+                    confirm_network && return 0
+                    return 1
+                    ;;
+                2)
+                    rollback_pending && return 0
+                    return 1
+                    ;;
+            esac
+            warn 'Выберите 1, 2 или 0.'
+        done
         return 1
     fi
 }
@@ -105,7 +127,7 @@ _ssh_panel_source_ip() {
         return 0
     fi
     if valid_domain "$host"; then
-        ip=$(python3 - "$host" <<'PY' 2>/dev/null
+        ip=$(timeout 5s python3 - "$host" <<'PY' 2>/dev/null
 import socket, sys
 try:
     print(socket.gethostbyname(sys.argv[1]))
@@ -545,10 +567,11 @@ install_wizard() {
         printf '\n'
         ui_section 'Профиль Remnawave для Psiphon'
         psiphon_show_profile "$PSIPHON_PORT" "$psiphon_ru" || return
-        if [[ $UI_CLEAR == yes ]] && has_scope "$scope" network; then
-            printf '\n'
-            ui_network_confirmation
-        fi
+    fi
+    if [[ $UI_CLEAR == yes && $apply_host == yes ]] && has_scope "$scope" network &&
+       [[ $gemini == yes || $auto_updates == yes ]]; then
+        printf '\n'
+        ui_network_confirmation
     fi
 }
 

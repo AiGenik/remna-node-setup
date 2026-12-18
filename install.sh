@@ -67,6 +67,20 @@ release_wait_for_apt() {
     printf 'Системное обновление завершено, APT свободен. Продолжаю установку.\n' >&2
 }
 
+release_repair_dpkg() {
+    local updates=${RELEASE_DPKG_UPDATES:-/var/lib/dpkg/updates}
+    [[ ( -n ${RELEASE_DPKG_UPDATES:-} || ${EUID:-$(id -u)} -eq 0 ) && -d $updates ]] &&
+        command -v dpkg >/dev/null || return 0
+    [[ -n $(find "$updates" -maxdepth 1 -name '[0-9]*' -print -quit 2>/dev/null) ]] || return 0
+    release_wait_for_apt || return 1
+    [[ -n $(find "$updates" -maxdepth 1 -name '[0-9]*' -print -quit 2>/dev/null) ]] || return 0
+    printf 'Завершаю прерванную настройку пакетов dpkg…\n' >&2
+    DEBIAN_FRONTEND=noninteractive dpkg --force-confdef --force-confold --configure -a 9<&- || {
+        release_error 'Не удалось завершить прерванную настройку dpkg.'
+        return 1
+    }
+}
+
 release_acquire_lock() {
     local -a options=(-xn)
     if [[ ! -e "$RELEASE_LOCK" && ! -L "$RELEASE_LOCK" ]]; then
@@ -112,11 +126,13 @@ release_finish_lock() {
 }
 
 release_run_locked() (
-    trap 'release_finish_lock "$?"' EXIT
-    trap 'trap - EXIT; exit 129' HUP
-    trap 'trap - EXIT; exit 130' INT
-    trap 'trap - EXIT; exit 143' TERM
-    ( "$@" )
+    local status=0
+    trap 'release_finish_lock "$status"' EXIT
+    trap 'status=129; exit 129' HUP
+    trap 'status=130; exit 130' INT
+    trap 'status=143; exit 143' TERM
+    ( "$@" ) || status=$?
+    return "$status"
 )
 
 release_is_repository() {
@@ -534,6 +550,18 @@ release_install_main() (
         return 1
     fi
     release_host_platform /etc/os-release >/dev/null || return 1
+    if [[ $mode == install && -z ${UI_MENU_SESSION_ID:-} && ( -t 0 || -t 1 || -t 2 ) &&
+          $RELEASE_LOCK == /run/lock/remna-node-setup.lock && -d /var/lib/remna-node-setup ]]; then
+        local session_tmp=''
+        UI_MENU_SESSION_ID="install.$$"
+        if session_tmp=$(mktemp /var/lib/remna-node-setup/.menu-session.XXXXXXXXXX 2>/dev/null); then
+            if printf '%s\n' "$UI_MENU_SESSION_ID" > "$session_tmp" 2>/dev/null; then
+                mv -fT -- "$session_tmp" /var/lib/remna-node-setup/menu-session 2>/dev/null || rm -f -- "$session_tmp"
+            else
+                rm -f -- "$session_tmp"
+            fi
+        fi
+    fi
     release_acquire_lock nowait || return 1
     release_run_locked release_install_payload "$repository" "$tag" "$mode"
 )
@@ -541,6 +569,10 @@ release_install_main() (
 release_install_payload() (
     local repository=$1 tag=$2 mode=$3 stage source pending_repo="" config_dir=/etc/remna-node-setup
     if [[ -s /var/lib/remna-node-setup/pending ]]; then
+        if [[ $mode == if-newer && "$RELEASE_COMMAND" -ef "$RELEASE_ROOT/current/remna-node-setup" ]] &&
+           "$RELEASE_COMMAND" --self-test >/dev/null 2>&1; then
+            return 0
+        fi
         release_error 'Сначала подтвердите или отмените ожидающие сетевые изменения.'
         return 1
     fi
@@ -550,15 +582,16 @@ release_install_payload() (
     fi
     if ! command -v jq >/dev/null || ! command -v curl >/dev/null; then
         release_wait_for_apt || return 1
+        release_repair_dpkg || return 1
         apt-get -o APT::Update::Error-Mode=any \
             -o Acquire::AllowInsecureRepositories=false \
             -o Acquire::AllowDowngradeToInsecureRepositories=false \
-            -o Acquire::AllowWeakRepositories=false update || return 1
+            -o Acquire::AllowWeakRepositories=false update 9<&- || return 1
         DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 \
             -o DPkg::Options::=--force-confold -o APT::Ignore-Hold=false \
             -o APT::Get::allow-unauthenticated=false -o APT::Get::force-yes=false \
             -o APT::Get::allow-downgrades=false -o APT::Get::allow-change-held-packages=false \
-            install -y --no-install-recommends --no-remove jq curl ca-certificates || return 1
+            install -y --no-install-recommends --no-remove jq curl ca-certificates 9<&- || return 1
     fi
 
     stage=$(release_create_stage) || return 1

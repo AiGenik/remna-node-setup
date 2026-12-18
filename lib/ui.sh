@@ -249,6 +249,34 @@ ui_install_tick() {
     fi
 }
 
+_ui_worker_running() {
+    local worker=$1 own_group=$2 processes
+    if [[ $own_group == yes ]]; then
+        kill -0 -- "-$worker" 2>/dev/null || return 1
+        processes=$(ps -eo pgid=,stat= 2>/dev/null) || return 0
+        awk -v group="$worker" '$1 == group && $2 !~ /^Z/ {live = 1} END {exit !live}' <<< "$processes"
+        return
+    fi
+    kill -0 "$worker" 2>/dev/null
+}
+
+_ui_stop_worker() {
+    local worker=$1 own_group=$2 target=$1 attempt
+    if [[ $own_group == yes ]]; then target="-$worker"; fi
+    _ui_worker_running "$worker" "$own_group" || return 0
+    kill -TERM -- "$target" 2>/dev/null || :
+    for ((attempt=0; attempt<50; attempt++)); do
+        _ui_worker_running "$worker" "$own_group" || return 0
+        sleep 0.1
+    done
+    kill -KILL -- "$target" 2>/dev/null || :
+    for ((attempt=0; attempt<20; attempt++)); do
+        _ui_worker_running "$worker" "$own_group" || return 0
+        sleep 0.1
+    done
+    ! _ui_worker_running "$worker" "$own_group"
+}
+
 ui_run() {
     local title=$1
     shift
@@ -259,17 +287,41 @@ ui_run() {
         return
     fi
     (
-        local output pid='' worker_token='' status=0 mark='✓' mark_color=${UI_OK:-$UI_BOLD}
+        local output pid='' worker_token='' worker_recorded=no own_group=no status=0 mark='✓' mark_color=${UI_OK:-$UI_BOLD}
         local start=$SECONDS elapsed=0 last_elapsed=-1 last='' line limit=16 cancelling=no
         local width=$((UI_COLUMNS - 1))
         output=$(mktemp) || return
-        trap 'if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || :; fi; rm -f -- "$output"' EXIT
+        # shellcheck disable=SC2317,SC2329 # Invoked by the EXIT trap below.
+        _ui_finish_run() {
+            local exit_code=$1
+            trap - EXIT
+            trap '' INT TERM HUP
+            if [[ -n $pid ]]; then
+                _ui_stop_worker "$pid" "$own_group" || exit_code=125
+                wait "$pid" 2>/dev/null || :
+            fi
+            rm -f -- "$output"
+            exit "$exit_code"
+        }
+        trap '_ui_finish_run "$?"' EXIT
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        trap 'exit 129' HUP
         if [[ ${RELEASE_LOCK_TRACKING:-no} == yes ]]; then
             release_worker_record start || return 1
+            worker_recorded=yes
             worker_token=${output##*/}
         fi
-        UI_INSTALL_WORKER_TOKEN=$worker_token "$@" </dev/null > "$output" 2>&1 &
+        if [[ ${UI_INSTALL_BACKGROUND:-no} != yes ]]; then
+            own_group=yes
+            set -m
+        fi
+        (
+            if [[ $own_group == yes ]]; then set +m; trap - EXIT INT TERM HUP; fi
+            UI_INSTALL_WORKER_TOKEN=$worker_token "$@"
+        ) </dev/null > "$output" 2>&1 &
         pid=$!
+        if [[ $own_group == yes ]]; then set +m; fi
         if [[ ${UI_INSTALL_PROGRESS:-no} == yes || -n ${UI_INSTALL_CANCEL_FILE:-} ]]; then limit=4; fi
         if [[ $UI_CLEAR != yes ]]; then
             printf '  %s\n' "$title"
@@ -294,9 +346,13 @@ ui_run() {
             if [[ ${UI_INSTALL_BACKGROUND:-no} == yes ]]; then sleep .25; else ui_install_tick; fi
         done
         wait "$pid" || status=$?
+        if [[ $own_group == yes ]] && ! _ui_stop_worker "$pid" yes; then
+            status=125
+        fi
         pid=''
-        if [[ ${RELEASE_LOCK_TRACKING:-no} == yes ]] && (( status < 128 && status != 125 )); then
+        if [[ $worker_recorded == yes ]] && (( status < 128 && status != 125 )); then
             release_worker_record 'done' || return 1
+            worker_recorded=no
         fi
         if (( status == 122 )) && [[ -n $worker_token && -s ${UI_INSTALL_CANCEL_FILE:-} ]] &&
            grep -Fxq -- "$worker_token" "$UI_INSTALL_CANCEL_FILE"; then ui_install_checkpoint || status=$?; fi

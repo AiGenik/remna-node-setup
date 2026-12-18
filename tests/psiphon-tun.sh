@@ -105,6 +105,13 @@ ip route get 1.1.1.1 from 10.9.1.2 | grep -q 'dev vps-psiphon'
 test -z "$(ip -4 route show default)"
 ip link set dev vps-psiphon alias foreign
 if bash "$1" down 2>/dev/null; then exit 1; fi
+if bash "$1" cleanup 2>/dev/null; then exit 1; fi
+test -e /sys/class/net/vps-psiphon
+ip link set dev vps-psiphon alias ''
+bash "$1" cleanup
+test "$(ip -4 rule show)" = "$before"
+test ! -e /sys/class/net/vps-psiphon
+bash "$1" up
 ip link set dev vps-psiphon alias remna-node-setup-psiphon
 bash "$1" down
 bash "$1" down

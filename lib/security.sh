@@ -54,7 +54,8 @@ _security_ufw_conf_enabled() {
 }
 
 _security_ufw_ipv6_enabled() {
-    [[ ! -f /etc/default/ufw ]] || grep -Eq '^IPV6=yes([[:space:]]|$)' /etc/default/ufw
+    local default_ufw=${UFW_DEFAULT_FILE:-/etc/default/ufw}
+    [[ ! -f $default_ufw ]] || grep -Eq '^IPV6=yes([[:space:]]|$)' "$default_ufw"
 }
 
 security_firewall_report() {

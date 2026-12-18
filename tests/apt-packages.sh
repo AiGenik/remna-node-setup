@@ -52,6 +52,27 @@ SIMULATION=ok
     result=0
     release_wait_for_apt 2>"$errors" || result=$?
     [[ $result == 130 ]]
+    rm -f -- "$UI_INSTALL_CANCEL_FILE"
+    held_lock=
+
+    updates_dir=$test_dir/dpkg-updates
+    mkdir -p -- "$updates_dir"
+    touch "$updates_dir/tmp.i"
+    dpkg_runs=0
+    # shellcheck disable=SC2317,SC2329 # Invoked through release_repair_dpkg below.
+    dpkg() {
+        [[ $* == '--force-confdef --force-confold --configure -a' && ! -e /proc/self/fd/9 ]] || return 1
+        dpkg_runs=$((dpkg_runs + 1))
+        rm -f -- "$updates_dir/0000"
+    }
+    exec 9<"$test_dir/errors"
+    RELEASE_DPKG_UPDATES=$updates_dir release_repair_dpkg 2>"$errors"
+    (( dpkg_runs == 0 ))
+    touch "$updates_dir/0000"
+    RELEASE_DPKG_UPDATES=$updates_dir release_repair_dpkg 2>"$errors"
+    exec 9<&-
+    (( dpkg_runs == 1 ))
+    grep -Fq 'прерванную настройку пакетов dpkg' "$errors"
 )
 
 # shellcheck disable=SC2317,SC2329 # The test callbacks run in the background stage.
@@ -64,7 +85,11 @@ SIMULATION=ok
     UI_INSTALL_CANCEL_FILE=$test_dir/stage-cancel
     UI_CLEAR=no UI_BOLD='' UI_COLUMNS=80
     holder=$test_dir/holder
-    trap 'if [[ -s $holder ]]; then kill "$(<"$holder")" 2>/dev/null || :; fi' EXIT
+    worker_child=$test_dir/worker-child
+    trap '
+        if [[ -s $holder ]]; then kill "$(<"$holder")" 2>/dev/null || :; fi
+        if [[ -s $worker_child ]]; then kill "$(<"$worker_child")" 2>/dev/null || :; fi
+    ' EXIT
     release_wait_for_apt() { ui_install_input q || :; }
     return_status() { ui_install_input q || :; return "$1"; }
     terminate_stage() {
@@ -96,6 +121,32 @@ SIMULATION=ok
     MASK_STAGE_FAILURE=yes check_stage 1 1 return_status 125
     check_stage 130 1 return_status 130
     check_stage 143 1 terminate_stage
+
+    rm -f -- "$worker_child"
+    # shellcheck disable=SC2016 # Variables expand inside the child shell.
+    setsid bash -c '
+        set -euo pipefail
+        source "$1/install.sh"
+        source "$1/lib/common.sh"
+        source "$1/lib/ui.sh"
+        RELEASE_LOCK=$2 UI_CLEAR=yes UI_BOLD="" UI_MUTED="" UI_RESET="" UI_COLUMNS=80
+        worker_child=$3
+        spawn_tree() { sleep 30 >/dev/null 2>&1 & printf "%s\n" "$!" > "$worker_child"; wait "$!"; }
+        release_acquire_lock
+        release_run_locked ui_run "Установка" spawn_tree
+    ' _ "$PROJECT_DIR" "$RELEASE_LOCK" "$worker_child" >/dev/null 2>&1 &
+    stage_leader=$!
+    for ((attempt=0; attempt<80; attempt++)); do
+        [[ -s $worker_child ]] && break
+        sleep 0.05
+    done
+    [[ -s $worker_child ]]
+    kill -0 "$(<"$worker_child")"
+    kill -INT -- "-$stage_leader"
+    wait "$stage_leader" 2>/dev/null || :
+    if kill -0 "$(<"$worker_child")" 2>/dev/null; then exit 1; fi
+    flock -n "$RELEASE_LOCK" true
+    rm -f -- "$worker_child"
 )
 
 dpkg-query() {

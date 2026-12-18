@@ -192,7 +192,7 @@ esac
 install -d -m 0700 -- "$CONFIG_DIR" "$STATE_DIR" "$BACKUP_DIR"
 # A pre-1.4 updater switches the active symlink without installing the new unit.
 if [[ ( ! -e /etc/systemd/system/remna-node-setup-doctor.service || ! -e /etc/systemd/system/remna-node-setup-guard.timer ) &&
-      $PROJECT_DIR -ef $RELEASE_ROOT/current && ${1-} != __network-timeout ]]; then
+      $PROJECT_DIR -ef $RELEASE_ROOT/current && ! ${1-} =~ ^(__network-timeout|rollback|confirm)$ ]]; then
     release_doctor_unit
 fi
 
@@ -269,5 +269,11 @@ if (( $# == 0 )); then
 fi
 if [[ $REMNA_INTRO_MODE == demo ]]; then
     ui_splash_intro
+fi
+if [[ $UI_INTERACTIVE == yes ]]; then
+    case "${1-}" in
+        status|doctor|audit|versions|dns|logs) ;;
+        *) ui_menu_session_begin "$(ssh_transport_start 2>/dev/null || :)" ;;
+    esac
 fi
 dispatch "$@"

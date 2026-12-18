@@ -1,8 +1,11 @@
 import json
+import os
 import shlex
 import socket
 import subprocess
 import sys
+import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -107,6 +110,31 @@ with running("127.0.0.2", first_port) as (server, command, _):
     assert client.returncode == 1
     output, _ = server.communicate(timeout=4)
     assert server.returncode == 1 and "нет подключения с разрешённого IP" in output
+    assert "Тестовый пакет панели пришёл с другого IP (127.0.0.1)" in output
+
+with tempfile.TemporaryDirectory() as session_dir:
+    marker = Path(session_dir) / "menu-session"
+    marker.write_text("session-1\n", encoding="ascii")
+    with subprocess.Popen(
+        [sys.executable, "-u", str(PROBE), "127.0.0.1", "127.0.0.1", str(first_port)],
+        stdout=subprocess.PIPE, text=True,
+        env={**os.environ, "UI_MENU_SESSION_ID": "session-1", "UI_MENU_SESSION_PATH": str(marker)},
+    ) as superseded_srv:
+        try:
+            for line in superseded_srv.stdout:
+                if line.strip() == "REMNA_PROBE":
+                    break
+            with socket.create_connection(("127.0.0.1", first_port), timeout=2):
+                started = time.monotonic()
+                marker.write_text("session-2\n", encoding="ascii")
+                superseded_srv.communicate(timeout=2)
+                assert time.monotonic() - started < 1.5
+                assert superseded_srv.returncode == 1
+            with reserve() as check_free:
+                assert check_free.getsockname()[1] > 0
+        finally:
+            if superseded_srv.poll() is None:
+                superseded_srv.kill()
 
 with reserve("0.0.0.0") as occupied:
     occupied.listen()

@@ -66,10 +66,13 @@ _apt_refresh_indexes() {
     if declare -F release_wait_for_apt >/dev/null; then
         release_wait_for_apt || return 1
     fi
+    if declare -F release_repair_dpkg >/dev/null; then
+        release_repair_dpkg || return 1
+    fi
     apt-get -o DPkg::Lock::Timeout=300 -o APT::Update::Error-Mode=any \
         -o Acquire::AllowInsecureRepositories=false \
         -o Acquire::AllowDowngradeToInsecureRepositories=false \
-        -o Acquire::AllowWeakRepositories=false update || {
+        -o Acquire::AllowWeakRepositories=false update 9<&- || {
         fail 'Не удалось обновить индексы APT. Проверьте репозитории и повторите.'
         return 1
     }
@@ -156,7 +159,7 @@ _apt_run_package_plan() {
         install -y --no-install-recommends --no-remove "${options[@]}" "${selection[@]}"
     )
     if [[ $action == simulate ]]; then
-        if ! simulation=$(LC_ALL=C DEBIAN_FRONTEND=noninteractive apt-get "${apt_args[@]}"); then
+        if ! simulation=$(LC_ALL=C DEBIAN_FRONTEND=noninteractive apt-get "${apt_args[@]}" 9<&-); then
             if [[ -n $simulation ]]; then printf '%s\n' "$simulation" >&2; fi
             fail 'APT не смог рассчитать изменения пакетов.'
             return 1
@@ -187,7 +190,10 @@ _apt_run_package_plan() {
         printf '%s\n' "$effects"
         return 0
     fi
-    DEBIAN_FRONTEND=noninteractive apt-get "${apt_args[@]}" || {
+    if declare -F release_repair_dpkg >/dev/null; then
+        release_repair_dpkg || return 1
+    fi
+    DEBIAN_FRONTEND=noninteractive apt-get "${apt_args[@]}" 9<&- || {
         fail 'APT не завершил установку выбранных пакетов.'
         return 1
     }

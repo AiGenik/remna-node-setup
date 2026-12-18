@@ -164,7 +164,7 @@ _nginx_selfsteal_activate_config() {
 _nginx_selfsteal_certbot() (
     local directory=$STATE_DIR/nginx-certbot
     umask 022
-    certbot --config-dir "$directory/config" --work-dir "$directory/work" --logs-dir "$directory/logs" "$@"
+    certbot --config-dir "$directory/config" --work-dir "$directory/work" --logs-dir "$directory/logs" "$@" 9<&-
 )
 
 _nginx_selfsteal_enable_renewal() {
@@ -239,7 +239,8 @@ nginx_selfsteal_apply() {
     _selfsteal_install_site_files || return 1
     install -d -m 0700 "$STATE_DIR/nginx-certbot" || return 1
 
-    if ! nginx_selfsteal_verify; then
+    if [[ ! -s $cert_dir/fullchain.pem || ! -s $cert_dir/privkey.pem ]] ||
+        ! grep -q 'listen 80;' "$_nginx_selfsteal_config" 2>/dev/null || ! nginx_selfsteal_verify; then
         _nginx_selfsteal_activate_config http || return 1
     fi
     info "Certbot проверяет $domain через TCP 80."
