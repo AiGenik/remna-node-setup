@@ -168,7 +168,7 @@ ui_network_confirmation() {
         ui_attention 'Enter · проверка новым SSH'
     else
         if [[ $mode != menu ]]; then ui_attention 'Оставьте этот SSH-сеанс открытым.'; fi
-        ui_attention 'В новом SSH-сеансе [4] → [3] или'
+        ui_attention 'В новом SSH-сеансе «Откат» → [3] или'
         ui_attention 'sudo remna-node-setup confirm'
     fi
     case "$remaining" in
@@ -533,48 +533,280 @@ select_selfsteal_server() {
     return 1
 }
 
+MENU_TABS=(
+    'start|Старт'
+    'modules|Модули'
+    'psiphon|Psiphon'
+    'checks|Проверки'
+    'updates|Обновления'
+    'recovery|Откат'
+)
+
 MENU_ACTIONS=(
-    'main|1|Нода|@node'
-    'main|2|Psiphon и Gemini|@psiphon'
-    'main|3|Обновления|@updates'
-    'main|4|Восстановление|@recovery'
-    'node|1|Всё под ключ · полная установка ноды|install'
-    'node|2|Установить только ноду (без защиты)|install node-only'
-    'node|3|Настроить компоненты|@components'
-    'node|4|Проверки и аудит|@diagnostics'
-    'node|5|Где взять данные для установки|guide'
-    'components|1|Self-steal · Nginx или Caddy (HTTPS)|selfsteal'
-    'components|2|Порты, UFW и защита SSH (Fail2Ban)|security'
-    'components|3|Сменить порт VPN (например 443)|vpn-port'
-    'components|4|Ускорение TCP (BBR и очередь fq)|bbr'
-    'components|5|Отключить или включить IPv6|ipv6'
-    'components|6|TrafficGuard (защита от сканеров)|update traffic-guard'
-    'components|7|Восстановить автозапуск защиты (UFW/TG)|security boot'
-    'components|8|Общий TLS-сертификат для self-steal|tls'
-    'diagnostics|1|Проверка связи от панели к ноде|preflight'
-    'diagnostics|2|Статус ноды и компонентов|status'
-    'diagnostics|3|Проверка портов, служб и автозапуска|doctor'
-    'diagnostics|4|Живой тест: Gemini, YouTube и Certbot|audit'
-    'diagnostics|5|Проверить DNS домена|dns'
-    'diagnostics|6|Логи ноды|logs'
-    'psiphon|1|Штатная проверка Gemini|psiphon check'
-    'psiphon|2|Состояние Psiphon|psiphon status'
-    'psiphon|3|Установка и настройка Psiphon|psiphon'
-    'psiphon|4|Шаблон Gemini для Remnawave (профиль)|psiphon profile'
-    'psiphon|5|Шаблон Psiphon для Gemini и российских сайтов|psiphon profile --ru'
-    'recovery|1|Сохранить снимок настроек|backup'
-    'recovery|2|Восстановить снимок|restore'
-    'recovery|3|Подтвердить сетевые настройки (SSH)|confirm'
-    'recovery|4|Откатить сетевые изменения|rollback'
-    'updates|1|Актуальные версии (установлено / онлайн)|versions'
-    'updates|2|Обновить всё (скрипт + нода + базы + пакеты)|update all'
-    'updates|3|Обновить ноду или выбрать версию (Xray/VLESS)|update node'
-    'updates|4|Обновить Psiphon (vps-psiphon)|update psiphon'
-    'updates|5|Обновить TrafficGuard и список сканеров|update traffic-guard'
-    'updates|6|Обновить системные пакеты (Nginx, Certbot...)|update packages'
-    'updates|7|Обновить скрипт (remna-node-setup)|update tool'
-    'updates|8|Откатить версию скрипта|rollback tool'
-    'updates|9|Ночные автообновления (04:00)|auto-updates'
+    'start|1|Установить всё под ключ|install|install_hint|Пошаговый мастер: нода (или перенос чужой), защита, заглушка, Psiphon и автообновления.'
+    'start|2|Обновить всё на сервере|update all|sub:1 клик|Обновит скрипт, ноду, Psiphon 2.1, списки TrafficGuard и системные пакеты Ubuntu.'
+    'start|3|Живая проверка всего сервера|audit|sub:doctor + audit|Проверит порты, службы, DNS, сертификат, прямой YouTube и выход Gemini через Psiphon.'
+    'start|4|Памятка новичку (где взять данные)|guide|sub:новичку|Откуда скопировать Node Port, Secret Key и IP панели Remnawave.'
+    'modules|1|Нода Remnawave|install node-only|node|Отдельная установка или перенос чужого контейнера remnanode под наше управление.'
+    'modules|2|Сайт-заглушка (HTTPS)|selfsteal|selfsteal|Nginx или Caddy + автосертификат Certbot на 127.0.0.1:8443 для маскировки REALITY.'
+    'modules|3|Общий сертификат TLS|tls|tls|Раздача одного сертификата на несколько серверов (для БРС / кластера).'
+    'modules|4|Фаервол UFW + Fail2Ban|security|security|Закрывает лишние порты, оставляет SSH, панель и VPN; защищает SSH от подбора.'
+    'modules|5|Сменить порт VPN|vpn-port|vpnport|Безопасная смена рабочего порта VPN (например 443 → 8443) без обрыва клиентов.'
+    'modules|6|TrafficGuard (от сканеров)|update traffic-guard|tg|Блокирует ~2960 известных IP-сканеров в фаерволе, списки обновляются в 05:00.'
+    'modules|7|Psiphon 2.1 (TUN)|psiphon|psiphon|Виртуальный канал 10.9.1.2 для Gemini и сайтов РФ без лишнего порта 1080.'
+    'modules|8|Ускорение BBR + fq|bbr|bbr|Ускоряет TCP-соединения — VPN работает быстрее и стабильнее на дальних маршрутах.'
+    'modules|9|Отключить IPv6|ipv6|ipv6|Переводит сервер на чистый IPv4, убирая утечки и зависания IPv6.'
+    'psiphon|1|Установить или сменить страны|psiphon|psiphon|Ставит Psiphon 2.1 (TUN) или меняет список стран (например NL,DE,CA,FR,US,SE,GB).'
+    'psiphon|2|Проверить Gemini сейчас|psiphon check|sub:разовый тест|Разовая проверка ответа Gemini через текущий выход Psiphon без смены IP.'
+    'psiphon|3|Состояние и активная страна|psiphon status|sub:быстро|Показывает статус службы, таймер, активный регион и результат фоновой проверки.'
+    'psiphon|4|Шаблон для панели: Gemini|psiphon profile|sub:JSON|Выводит готовый JSON (outbounds + routing.rules) для обычного профиля Remnawave.'
+    'psiphon|5|Шаблон для панели: Gemini + РФ (БРС)|psiphon profile --ru|sub:JSON + RU|Тот же JSON плюс правила отправки российских доменов и IP через Psiphon.'
+    'checks|1|Полная диагностика (doctor)|doctor|sub:порты и службы|Проверяет ноду, порты Xray, UFW, TrafficGuard, Psiphon, BBR, IPv6, время и диск.'
+    'checks|2|Живой аудит (Gemini · YouTube · TLS)|audit|sub:живой тест|Тестирует реальный выход Psiphon, прямой YouTube и тестовое продление сертификата.'
+    'checks|3|Проверка связи панель → нода|preflight|sub:порты снаружи|Проверяет открытость служебного порта ноды и портов VPN со стороны панели.'
+    'checks|4|Краткий статус компонентов|status|sub:сводка|Короткая сводка по состоянию всех служб на сервере.'
+    'checks|5|Проверить DNS домена|dns|sub:A-запись|Сверяет, что домен действительно направлен на IP этого сервера.'
+    'checks|6|Логи ноды|logs|sub:100 строк|Показывает последние 100 строк логов remnanode со скрытием Secret Key.'
+    'updates|1|Обновить всё сразу|update all|sub:1 команда|Обновляет скрипт, ноду, Psiphon, списки TrafficGuard и системные пакеты Ubuntu.'
+    'updates|2|Актуальные версии (таблица)|versions|sub:таблица|Сверяет установленные и свежие версии всех компонентов и пакетов.'
+    'updates|3|Нода (обновить / выбрать версию)|update node|node|Обновляет до latest или закрепляет нужную версию X.Y.Z.'
+    'updates|4|Обновить Psiphon|update psiphon|psiphon|Обновляет vps-psiphon до проверенной версии, сохраняя список стран.'
+    'updates|5|Обновить TrafficGuard и списки|update traffic-guard|tg|Проверяет версию TrafficGuard и подтягивает свежие списки сканеров.'
+    'updates|6|Обновить пакеты Ubuntu (APT)|update packages|sub:Nginx · Docker|Обновляет системные пакеты с безопасным откатом при изменении сети.'
+    'updates|7|Обновить сам скрипт|update tool|sub:remna-node-setup|Обновляет мастер управления до последнего релиза и перезапускает меню.'
+    'updates|8|Ночные автообновления (04:00)|auto-updates|autoupd|Включает или выключает автоматическое обновление сервера каждую ночь в 04:00.'
+    'recovery|1|Сохранить снимок настроек|backup|sub:бэкап|Создаёт резервную копию конфигов, UFW, Nginx и TrafficGuard.'
+    'recovery|2|Восстановить из снимка|restore|sub:откат|Откатывает все настройки сервера из выбранного сохранённого снимка.'
+    'recovery|3|Подтвердить сеть новым SSH|confirm|sub:confirm|Останавливает 10-минутный автооткат после изменения правил фаервола.'
+    'recovery|4|Откатить сетевые изменения|rollback|sub:rollback|Немедленно возвращает прошлые правила фаервола и Fail2Ban.'
+    'recovery|5|Восстановить автозапуск UFW / TG|security boot|sub:после ребута|Чинит автозапуск фаервола и TrafficGuard после перезагрузки VPS.'
+    'recovery|6|Откатить версию скрипта|rollback tool|sub:прошлый релиз|Переключает remna-node-setup обратно на предыдущий релиз.'
+)
+
+_ui_tab_title() {
+    local target=$1 row id title
+    for row in "${MENU_TABS[@]}"; do
+        IFS='|' read -r id title <<< "$row"
+        if [[ $id == "$target" ]]; then printf '%s\n' "$title"; return 0; fi
+    done
+    printf '%s\n' "$target"
+}
+
+_ui_tab_step() {
+    local current=$1 delta=$2 total=${#MENU_TABS[@]} idx=0 i row id
+    for ((i=0; i<total; i++)); do
+        IFS='|' read -r id _ <<< "${MENU_TABS[i]}"
+        if [[ $id == "$current" ]]; then idx=$i; break; fi
+    done
+    idx=$(( (idx + delta + total) % total ))
+    IFS='|' read -r id _ <<< "${MENU_TABS[idx]}"
+    printf '%s\n' "$id"
+}
+
+_ui_tui_collect_state() (
+    local sum_dot='○' sum_kind='warn' sum_title='Сервер ещё не настроен'
+    local sum_sub='Начните с [1] «Установить всё под ключ»'
+    local b_node='○ не стоит' k_node='muted' c_node='○ нет'
+    local b_self='○ нет' k_self='muted' c_self='○ нет'
+    local b_tls='○ свой' k_tls='muted'
+    local b_sec='○ выкл' k_sec='muted' c_sec='○ выкл'
+    local b_vpn='—' k_vpn='muted'
+    local b_tg='○ выкл' k_tg='muted' c_tg='○ выкл'
+    local b_psi='○ нет' k_psi='muted' c_psi='○ нет'
+    local b_bbr='○ выкл' k_bbr='muted'
+    local b_ipv6='○ IPv6 вкл' k_ipv6='muted'
+    local b_auto='○ выкл' k_auto='muted' c_auto='○ выкл'
+    local b_inst='начать отсюда' k_inst='warn'
+    local has_cfg=no node_ver='' psi_ver='' psi_reg='' tg_ver='' ext_dom=''
+
+    if load_config 2>/dev/null; then
+        has_cfg=yes
+        if [[ -n ${NODE_DIR:-} ]] && declare -F _node_owned_config >/dev/null && _node_owned_config; then
+            local nimg
+            nimg=$(jq -er '.services.remnanode.image // empty' "$NODE_DIR/compose.yaml" 2>/dev/null || :)
+            node_ver=$(_node_pinned_image_version "$nimg" 2>/dev/null || :)
+        fi
+        b_node="● ${node_ver:+${node_ver} · }:${NODE_PORT:-?}"
+        c_node="● ${node_ver:-:${NODE_PORT:-?}}"
+        k_node='ok'
+        sum_dot='●'
+        sum_kind='ok'
+        sum_title="Нода${NODE_DOMAIN:+ · $NODE_DOMAIN} · ${NODE_PORT:-?}/tcp"
+        b_inst='перенастроить'
+        k_inst='muted'
+    elif declare -F _node_external_inspect >/dev/null && _node_external_inspect; then
+        b_node="● внешняя${_NODE_EXT_PORT:+ · :$_NODE_EXT_PORT}"
+        c_node='● внешняя'
+        k_node='warn'
+        sum_dot='●'
+        sum_kind='ok'
+        if declare -F _selfsteal_external_detect >/dev/null && _selfsteal_external_detect; then
+            ext_dom=$_SELFSTEAL_EXT_DOMAIN
+        fi
+        sum_title="Внешняя нода${ext_dom:+ · $ext_dom}${_NODE_EXT_PORT:+ · $_NODE_EXT_PORT/tcp}"
+        b_inst='перенести ноду'
+        k_inst='warn'
+    elif [[ -s ${CONFIG_DIR:-/etc/remna-node-setup}/host.json ]]; then
+        _standalone_load 2>/dev/null || :
+        sum_title='Компоненты настроены · ноды пока нет'
+    fi
+
+    if [[ -f ${STATE_DIR:-/var/lib/remna-node-setup}/shared-tls/source ]]; then
+        local src_dom
+        read -r src_dom _ < "$STATE_DIR/shared-tls/source" 2>/dev/null || src_dom=''
+        b_tls="● ${src_dom:-общий}"
+        k_tls='ok'
+        b_self="● общий${src_dom:+ · $src_dom}"
+        c_self='● общий TLS'
+        k_self='ok'
+    elif [[ $has_cfg == yes && ${ENABLE_SELFSTEAL:-no} == yes ]]; then
+        b_self="● ${SELFSTEAL_SERVER:-nginx}${NODE_DOMAIN:+ · $NODE_DOMAIN}"
+        c_self="● ${SELFSTEAL_SERVER:-nginx}"
+        k_self='ok'
+    elif declare -F _selfsteal_external_detect >/dev/null && _selfsteal_external_detect; then
+        b_self="● ${_SELFSTEAL_EXT_SERVER:-nginx}${_SELFSTEAL_EXT_DOMAIN:+ · $_SELFSTEAL_EXT_DOMAIN}"
+        c_self="● ${_SELFSTEAL_EXT_SERVER:-nginx}"
+        k_self='ok'
+    fi
+
+    if [[ ${ENABLE_SECURITY:-no} == yes ]] ||
+       { declare -F security_ufw_active >/dev/null && security_ufw_active 2>/dev/null; }; then
+        b_sec='● UFW + SSH'
+        c_sec='● UFW'
+        k_sec='ok'
+    fi
+    if [[ -n ${VPN_PORTS:-} ]]; then
+        b_vpn=$VPN_PORTS
+        k_vpn='ok'
+    fi
+    if [[ -s ${STATE_DIR:-/var/lib/remna-node-setup}/traffic-guard/version ]]; then
+        tg_ver=$(< "$STATE_DIR/traffic-guard/version")
+        b_tg="● $tg_ver"
+        c_tg="● $tg_ver"
+        k_tg='ok'
+    elif [[ ${ENABLE_TRAFFIC_GUARD:-no} == yes ]] ||
+         { declare -F traffic_guard_firewall_active >/dev/null && traffic_guard_firewall_active 2>/dev/null; }; then
+        b_tg='● вкл'
+        c_tg='● вкл'
+        k_tg='ok'
+    fi
+    if declare -F psiphon_is_managed >/dev/null && psiphon_is_managed; then
+        psi_ver=$(jq -r '.version // "2.1"' "$(_psiphon_marker)" 2>/dev/null || printf '2.1')
+        psi_reg=$(_psiphon_env_region 2>/dev/null || :)
+        b_psi="● ${psi_ver}${psi_reg:+ · $psi_reg}"
+        c_psi=$b_psi
+        k_psi='ok'
+    elif declare -F _psiphon_existing_install >/dev/null && _psiphon_existing_install 2>/dev/null; then
+        b_psi='● внешний'
+        c_psi='● внешний'
+        k_psi='ok'
+    fi
+    if [[ ${ENABLE_BBR:-no} == yes ]] ||
+       [[ $(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || :) == bbr ]]; then
+        b_bbr='● bbr + fq'
+        k_bbr='ok'
+    fi
+    if [[ ${DISABLE_IPV6:-no} == yes ]] ||
+       [[ -r /proc/sys/net/ipv6/conf/all/disable_ipv6 && $(< /proc/sys/net/ipv6/conf/all/disable_ipv6) == 1 ]]; then
+        b_ipv6='● только IPv4'
+        k_ipv6='ok'
+    fi
+    if declare -F auto_update_enabled >/dev/null && auto_update_enabled 2>/dev/null; then
+        b_auto='● 04:00'
+        c_auto='● 04:00'
+        k_auto='ok'
+    fi
+
+    if [[ $sum_dot == '●' ]]; then
+        local parts=()
+        if [[ $k_sec == ok ]]; then parts+=('UFW'); fi
+        if [[ $k_tg == ok ]]; then parts+=('TG'); fi
+        if [[ $k_psi == ok ]]; then parts+=('Psiphon'); fi
+        if [[ $k_ipv6 == ok ]]; then parts+=('IPv4-only'); fi
+        if (( ${#parts[@]} )); then
+            local joined
+            printf -v joined '%s · ' "${parts[@]}"
+            sum_sub=${joined% · }
+        else
+            sum_sub='Базовая установка · откройте «Модули» для настройки защиты'
+        fi
+    fi
+
+    local pending_json='[]'
+    if [[ -s ${PENDING_FILE:-} ]]; then
+        local raw_pending
+        raw_pending=$(UI_DANGER='' UI_BOLD='' UI_RESET='' ui_network_confirmation menu 2>/dev/null || :)
+        if [[ -n $raw_pending ]]; then
+            pending_json=$(jq -Rsc 'split("\n") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))' <<< "$raw_pending")
+        fi
+    fi
+
+    local tabs_tsv='' actions_tsv='' row
+    for row in "${MENU_TABS[@]}"; do tabs_tsv+="$row"$'\n'; done
+    for row in "${MENU_ACTIONS[@]}"; do actions_tsv+="$row"$'\n'; done
+
+    jq -n \
+        --arg version "${UI_VERSION:-}" \
+        --arg tab "$1" \
+        --argjson cursor "${2:-0}" \
+        --arg notice "${3:-}" \
+        --arg notice_kind "${4:-ok}" \
+        --argjson pending "$pending_json" \
+        --arg sum_dot "$sum_dot" --arg sum_kind "$sum_kind" --arg sum_title "$sum_title" --arg sum_sub "$sum_sub" \
+        --arg b_node "$b_node" --arg k_node "$k_node" --arg c_node "$c_node" \
+        --arg b_self "$b_self" --arg k_self "$k_self" --arg c_self "$c_self" \
+        --arg b_tls "$b_tls" --arg k_tls "$k_tls" \
+        --arg b_sec "$b_sec" --arg k_sec "$k_sec" --arg c_sec "$c_sec" \
+        --arg b_vpn "$b_vpn" --arg k_vpn "$k_vpn" \
+        --arg b_tg "$b_tg" --arg k_tg "$k_tg" --arg c_tg "$c_tg" \
+        --arg b_psi "$b_psi" --arg k_psi "$k_psi" --arg c_psi "$c_psi" \
+        --arg b_bbr "$b_bbr" --arg k_bbr "$k_bbr" \
+        --arg b_ipv6 "$b_ipv6" --arg k_ipv6 "$k_ipv6" \
+        --arg b_auto "$b_auto" --arg k_auto "$k_auto" --arg c_auto "$c_auto" \
+        --arg b_inst "$b_inst" --arg k_inst "$k_inst" \
+        --arg tabs_tsv "$tabs_tsv" --arg actions_tsv "$actions_tsv" '
+        {
+            node: {badge: $b_node, kind: $k_node},
+            selfsteal: {badge: $b_self, kind: $k_self},
+            tls: {badge: $b_tls, kind: $k_tls},
+            security: {badge: $b_sec, kind: $k_sec},
+            vpnport: {badge: $b_vpn, kind: $k_vpn},
+            tg: {badge: $b_tg, kind: $k_tg},
+            psiphon: {badge: $b_psi, kind: $k_psi},
+            bbr: {badge: $b_bbr, kind: $k_bbr},
+            ipv6: {badge: $b_ipv6, kind: $k_ipv6},
+            autoupd: {badge: $b_auto, kind: $k_auto},
+            install_hint: {badge: $b_inst, kind: $k_inst}
+        } as $bmap |
+        ($actions_tsv | split("\n") | map(select(length > 0) | split("|")) | map({
+            tab: .[0], key: .[1], label: .[2], action: .[3], bkey: .[4], tip: (.[5] // "")
+        })) as $items |
+        {
+            version: $version,
+            tab: $tab,
+            cursor: $cursor,
+            notice: $notice,
+            notice_kind: $notice_kind,
+            pending: $pending,
+            summary: {dot: $sum_dot, kind: $sum_kind, title: $sum_title, subtitle: $sum_sub},
+            card: [
+                [{label:"Нода",value:$c_node,kind:$k_node}, {label:"Заглушка",value:$c_self,kind:$k_self}, {label:"Защита",value:$c_sec,kind:$k_sec}],
+                [{label:"TG",value:$c_tg,kind:$k_tg}, {label:"Psiphon",value:$c_psi,kind:$k_psi}, {label:"Автообн.",value:$c_auto,kind:$k_auto}]
+            ],
+            tabs: ($tabs_tsv | split("\n") | map(select(length > 0) | split("|")) | map(
+                .[0] as $tid | {
+                    id: $tid,
+                    title: .[1],
+                    items: ($items | map(select(.tab == $tid)) | map(
+                        (if (.bkey | startswith("sub:")) then {badge: (.bkey | ltrimstr("sub:")), kind: "muted"}
+                         elif ($bmap[.bkey] != null) then $bmap[.bkey]
+                         else {badge: "", kind: "muted"} end) as $b |
+                        {key: .key, label: .label, action: .action, badge: $b.badge, badge_kind: $b.kind, tip: .tip}
+                    ))
+                }
+            ))
+        }
+    '
 )
 
 ui_enter_menu_screen() {
@@ -681,64 +913,136 @@ _ui_dispatch_install() (
 
 show_menu() {
     local intro=${2:-off}
-    local page=main back parent title heading choice row section index label action notice=${1-} id snapshots installed_version
-    local notice_color=${UI_OK:-$UI_BOLD} result pause_mode
+    local page=start cursor=0 title choice row section index label action notice=${1-} id snapshots installed_version
+    local notice_kind=ok notice_color=${UI_OK:-$UI_BOLD} result pause_mode
     local -a command=()
+    if [[ $intro == demo ]]; then
+        ui_splash_intro
+        intro=off
+    fi
     while ui_menu_session_current; do
         ui_reenter_menu_screen
-        back=main
-        parent='Меню'
-        case "$page" in
-            main) title='Главное меню'; parent= ;;
-            node) title='Нода' ;;
-            components) title='Настроить компоненты'; back=node; parent='Нода' ;;
-            diagnostics) title='Проверки и аудит'; back=node; parent='Нода' ;;
-            psiphon) title='Psiphon и Gemini' ;;
-            updates) title='Обновления' ;;
-            recovery) title='Восстановление' ;;
-        esac
-        heading=$title
-        if [[ $page == main ]]; then heading=; fi
-        _ui_menu_screen "$heading" "$parent" "$page" "$intro"
-        intro=off
+        title=$(_ui_tab_title "$page")
 
-        local -A labels=() actions=()
-        for row in "${MENU_ACTIONS[@]}"; do
-            IFS='|' read -r section index label action <<< "$row"
-            [[ $section == "$page" ]] || continue
-            labels[$index]=$label
-            actions[$index]=$action
-            ui_menu_key "$index" "$label"
-        done
-        if [[ $UI_COMPACT != yes ]]; then printf '\n'; fi
-        if [[ $page == main ]]; then
-            printf '  %s[0] Выйти%s\n' "$UI_MUTED" "$UI_RESET"
-        else
-            printf '  %s[0] Назад   [q] Выйти%s\n' "$UI_MUTED" "$UI_RESET"
-        fi
-        if [[ -n $notice ]]; then
-            printf '\n  %s%s%s\n' "$notice_color" "$(ui_fit "$notice" "$((UI_COLUMNS - 3))")" "$UI_RESET"
+        if [[ $UI_CLEAR == yes && -r ${PROJECT_DIR:-}/lib/tui-menu.py ]]; then
+            local payload_file result_file tui_rc=0 cmd_kind='' res_tab='' res_cur='' res_key=''
+            payload_file=$(mktemp) || return 1
+            result_file=$(mktemp) || { rm -f -- "$payload_file"; return 1; }
+            if [[ $intro == default ]] && _ui_splash_available; then
+                printf '\033[H\033[2J'
+                _ui_splash_eye '▰▱▱'
+                ui_layout
+                _ui_splash_eye '▰▰▱'
+                if ! _ui_tui_collect_state "$page" "$cursor" "$notice" "$notice_kind" > "$payload_file"; then
+                    rm -f -- "$payload_file" "$result_file"
+                    return 1
+                fi
+                _ui_splash_eye '▰▰▰'
+                intro=off
+            else
+                intro=off
+                if ! _ui_tui_collect_state "$page" "$cursor" "$notice" "$notice_kind" > "$payload_file"; then
+                    rm -f -- "$payload_file" "$result_file"
+                    return 1
+                fi
+            fi
             notice=
-        fi
-        printf '%s  Номер пункта →%s ' "$UI_BOLD" "$UI_RESET" >&2
-        ui_read_line choice || return 0
-        choice=${choice#"${choice%%[![:space:]]*}"}
-        choice=${choice%"${choice##*[![:space:]]}"}
-        if [[ $choice == [qQ] ]]; then return 0; fi
-        if [[ $choice == 0 ]]; then
-            if [[ $page == main ]]; then return 0; fi
-            page=$back
-            continue
-        fi
-        if [[ ! $choice =~ ^[1-9][0-9]*$ ]] || [[ -z ${actions[$choice]+x} ]]; then
-            notice='Выберите номер из списка.'
-            notice_color=${UI_WARN:-$UI_BOLD}
-            continue
+            notice_kind=ok
+            local tui_pid=''
+            # shellcheck disable=SC2317,SC2329 # Invoked by traps while tui-menu.py is active.
+            _ui_tui_signal() {
+                local sig=$1
+                if [[ -n $tui_pid ]]; then
+                    kill "-$sig" "$tui_pid" 2>/dev/null || :
+                    wait "$tui_pid" 2>/dev/null || :
+                fi
+                rm -f -- "$payload_file" "$result_file"
+                exit $((128 + sig))
+            }
+            trap '_ui_tui_signal 15' TERM
+            trap '_ui_tui_signal 2' INT
+            trap '_ui_tui_signal 1' HUP
+            python3 -B "$PROJECT_DIR/lib/tui-menu.py" "$payload_file" "$result_file" <&0 &
+            tui_pid=$!
+            wait "$tui_pid" || tui_rc=$?
+            tui_pid=''
+            trap 'exit 130' INT
+            trap 'exit 143' TERM
+            trap 'exit 129' HUP
+            if [[ -s $result_file ]]; then
+                read -r cmd_kind res_tab res_cur res_key < "$result_file" || :
+            fi
+            rm -f -- "$payload_file" "$result_file"
+            if (( tui_rc >= 128 )); then return "$tui_rc"; fi
+            if [[ $cmd_kind != run ]]; then return 0; fi
+            page=$res_tab
+            cursor=${res_cur:-0}
+            choice=$res_key
+            title=$(_ui_tab_title "$page")
+            local -A labels=() actions=()
+            for row in "${MENU_ACTIONS[@]}"; do
+                IFS='|' read -r section index label action _ <<< "$row"
+                [[ $section == "$page" ]] || continue
+                labels[$index]=$label
+                actions[$index]=$action
+            done
+        else
+            ui_screen "$title" 'Меню'
+            local tab_bar='' tid tlabel
+            for row in "${MENU_TABS[@]}"; do
+                IFS='|' read -r tid tlabel <<< "$row"
+                if [[ $tid == "$page" ]]; then
+                    tab_bar+="[▸ $tlabel]  "
+                else
+                    tab_bar+="$tlabel  "
+                fi
+            done
+            printf '  %s\n\n' "${tab_bar%  }"
+            if [[ -s ${PENDING_FILE:-} ]]; then
+                ui_network_confirmation menu
+                printf '\n'
+            elif [[ $page == start ]]; then
+                ui_menu_status main
+            fi
+            local -A labels=() actions=()
+            for row in "${MENU_ACTIONS[@]}"; do
+                IFS='|' read -r section index label action _ <<< "$row"
+                [[ $section == "$page" ]] || continue
+                labels[$index]=$label
+                actions[$index]=$action
+                ui_menu_key "$index" "$label"
+            done
+            printf '\n  %s[0] Выйти   [< / >] Вкладки%s\n' "$UI_MUTED" "$UI_RESET"
+            if [[ -n $notice ]]; then
+                printf '\n  %s%s%s\n' "$notice_color" "$(ui_fit "$notice" "$((UI_COLUMNS - 3))")" "$UI_RESET"
+                notice=
+                notice_kind=ok
+            fi
+            printf '%s  Номер пункта →%s ' "$UI_BOLD" "$UI_RESET" >&2
+            ui_read_line choice || return 0
+            choice=${choice#"${choice%%[![:space:]]*}"}
+            choice=${choice%"${choice##*[![:space:]]}"}
+            case "$choice" in
+                q|Q|0) return 0 ;;
+                '>'|n|N|tab) page=$(_ui_tab_step "$page" 1); cursor=0; continue ;;
+                '<'|p|P) page=$(_ui_tab_step "$page" -1); cursor=0; continue ;;
+                t1|start) page=start; cursor=0; continue ;;
+                t2|modules) page=modules; cursor=0; continue ;;
+                t3|psiphon) page=psiphon; cursor=0; continue ;;
+                t4|checks) page=checks; cursor=0; continue ;;
+                t5|updates) page=updates; cursor=0; continue ;;
+                t6|recovery) page=recovery; cursor=0; continue ;;
+            esac
+            if [[ ! $choice =~ ^[1-9][0-9]*$ ]] || [[ -z ${actions[$choice]+x} ]]; then
+                notice='Выберите номер из списка.'
+                notice_kind=warn
+                notice_color=${UI_WARN:-$UI_BOLD}
+                continue
+            fi
         fi
 
         action=${actions[$choice]}
         case "$action" in
-            @*) page=${action#@}; continue ;;
             guide)
                 ui_preparation
                 ui_pause 'вернуться в меню' || return 0
@@ -771,9 +1075,9 @@ show_menu() {
         if [[ -n ${UI_MENU_SCREEN_EXIT:-} ]] && [[ $action == install || $action == psiphon ]]; then
             UI_MENU_SCROLL_FLAG=$(mktemp) || UI_MENU_SCROLL_FLAG=
         fi
-        case "$page:$action" in
-            'psiphon:psiphon check'|'psiphon:psiphon status') dispatch "${command[@]}" || result=$? ;;
-            node:install|'node:install node-only'|components:*|psiphon:*|'updates:update node')
+        case "$action" in
+            'psiphon check'|'psiphon status') dispatch "${command[@]}" || result=$? ;;
+            install|'install node-only'|selfsteal|tls|security|vpn-port|bbr|ipv6|'update traffic-guard'|psiphon|'update node')
                 pause_mode=main
                 _ui_dispatch_install "${command[@]}" || result=$?
                 if [[ -n ${UI_MENU_SCROLL_FLAG:-} ]]; then
@@ -782,12 +1086,14 @@ show_menu() {
                     UI_MENU_SCROLL_FLAG=
                 fi
                 if (( result == 130 )); then
-                    page=main
+                    page=start
+                    cursor=0
                     if [[ $action == 'update node' ]]; then
                         notice='Смена версии отменена.'
                     else
                         notice='Установка прервана.'
                     fi
+                    notice_kind=ok
                     notice_color=${UI_MUTED:-$UI_BOLD}
                     continue
                 fi
@@ -811,13 +1117,13 @@ show_menu() {
         if [[ -n ${SSH_MENU_TICKET:-} ]] && network_ssh_ticket_matches "$(pending_id)" "$SSH_MENU_TICKET"; then
             result=0
             ui_pause 'проверить SSH' "$pause_mode" || result=$?
-            if (( result == 130 )); then page=main; continue; fi
+            if (( result == 130 )); then page=start; cursor=0; continue; fi
             if (( result != 0 )); then return 0; fi
             return 42
         fi
         result=0
         ui_pause 'вернуться в меню' "$pause_mode" || result=$?
-        if (( result == 130 )); then page=main; continue; fi
+        if (( result == 130 )); then page=start; cursor=0; continue; fi
         if (( result != 0 )); then return 0; fi
         if [[ $action == 'update all' && -x ${RELEASE_COMMAND:-} ]]; then
             installed_version=$("$RELEASE_COMMAND" --version) || return

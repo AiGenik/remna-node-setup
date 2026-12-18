@@ -118,13 +118,13 @@ Remna Node Setup
   remna-node-setup update traffic-guard Обновить TrafficGuard и список сканеров
   remna-node-setup update all           Обновить установленные компоненты
   remna-node-setup auto-updates [enable|disable|status] Управлять автообновлениями
-  remna-node-setup psiphon [1.9 [tun]]         Настроить локальный выход Psiphon
+  remna-node-setup psiphon [2.1 [tun]]         Настроить локальный выход Psiphon
   remna-node-setup psiphon status        Проверить Psiphon
   remna-node-setup psiphon check         Штатная проверка Gemini без смены IP
   remna-node-setup psiphon outbound      Показать блок psiphon-out для профиля
   remna-node-setup psiphon profile [all|IP] [--ru] [--google-sorry]  Шаблон Gemini для Remnawave
   remna-node-setup psiphon profile-merge [all|IP] [--ru] [--google-sorry]  Обновить профиль Remnawave из stdin
-  remna-node-setup update psiphon [1.9 [tun]]  Обновить управляемый Psiphon
+  remna-node-setup update psiphon [2.1 [tun]]  Обновить управляемый Psiphon
   remna-node-setup rollback tool        Вернуть предыдущую версию скрипта
   remna-node-setup rollback            Отменить ожидающее подтверждения изменение
   remna-node-setup confirm             Подтвердить из нового SSH-сеанса
@@ -146,7 +146,7 @@ self_test() {
         vpn_port_wizard update_all show_versions audit_live standalone_port_preflight ui_splash_intro; do
         declare -F "$name" >/dev/null || { fail "Не загружен модуль $name."; return 1; }
     done
-    for name in shared-tls.py psiphon-native.bash psiphon-tun.bash psiphon-status.py diagnostics.py storage.py migration.py firewall.py boot-check.sh remna-node-setup-doctor.service remna-node-setup-guard.service remna-node-setup-guard.timer; do
+    for name in shared-tls.py tui-menu.py psiphon-native.bash psiphon-tun.bash psiphon-status.py diagnostics.py storage.py migration.py firewall.py boot-check.sh remna-node-setup-doctor.service remna-node-setup-guard.service remna-node-setup-guard.timer; do
         [[ -s $PROJECT_DIR/lib/$name ]] || { fail "Отсутствует модуль $name."; return 1; }
     done
     [[ -r $PROJECT_DIR/lib/secret-input.py ]] || { fail 'Модуль ввода ключа отсутствует.'; return 1; }

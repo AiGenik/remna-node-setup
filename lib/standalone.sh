@@ -188,7 +188,7 @@ standalone_traffic_guard() {
     local consent
     _standalone_load || return
     if ! security_ufw_active; then
-        fail 'Сначала включите UFW через [1] → [3] → [2] «Порты, UFW и защита SSH».'
+        fail 'Сначала включите UFW во вкладке «Модули» → [4] «Фаервол UFW + Fail2Ban».'
         return 1
     fi
     apt_install_missing ca-certificates curl python3 ipset iptables && get_admin_ip && _standalone_guard_panel || return

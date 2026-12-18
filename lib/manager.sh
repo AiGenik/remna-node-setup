@@ -374,9 +374,9 @@ install_wizard() {
         fi
         if [[ -f $STATE_DIR/shared-tls/source ]]; then
             install_selfsteal=no
-            info '  Общий TLS уже настроен. Управление в [1] → [3] → [8].'
+            info '  Общий TLS уже настроен. Управление во вкладке «Модули» → [3].'
         else
-            info '  Для общего TLS на дополнительном сервере пропустите self-steal и выберите [1] → [3] → [8].'
+            info '  Для общего TLS на дополнительном сервере пропустите self-steal и откройте «Модули» → [3].'
             install_selfsteal=$(yes_no '  Настроить self-steal для REALITY (веб-сервер + Certbot)?' "$([[ $selfsteal_default == yes ]] && printf y || printf n)") || return
         fi
         if [[ $install_selfsteal == yes ]]; then
@@ -578,7 +578,7 @@ install_wizard() {
         if [[ $install_node == no ]]; then ui_install_phase node_prepare_docker || return; fi
         if ! psiphon_setup_phase ui_install_phase; then
             ui_install_checkpoint || return
-            warn 'Этап Gemini не завершён. Открыть его снова можно в [2] → [3].'
+            warn 'Этап Gemini не завершён. Открыть его снова можно во вкладке «Psiphon» → [1].'
             if [[ $UI_CLEAR == yes ]] && has_scope "$scope" network; then ui_network_confirmation; fi
             return 1
         fi
@@ -587,7 +587,7 @@ install_wizard() {
     if [[ $auto_updates == yes ]]; then
         if ! ui_install_phase auto_update_configure enable; then
             ui_install_checkpoint || return
-            warn 'Не удалось включить автообновления. Повторите в [3] → [9].'
+            warn 'Не удалось включить автообновления. Повторите во вкладке «Обновления» → [8].'
             if [[ $UI_CLEAR == yes ]] && has_scope "$scope" network; then ui_network_confirmation; fi
             return 1
         fi
@@ -729,7 +729,7 @@ change_ipv6() {
 
 repair_security_boot() {
     local consent
-    security_ufw_active || { fail 'Сначала включите UFW через [1] → [3] → [2] «Порты, UFW и защита SSH».'; return 1; }
+    security_ufw_active || { fail 'Сначала включите UFW во вкладке «Модули» → [4] «Фаервол UFW + Fail2Ban».'; return 1; }
     if [[ ${UI_INTERACTIVE:-no} == yes ]]; then
         consent=$(yes_no '  Восстановить автозапуск защитных служб?' n) || return
         [[ $consent == yes ]] || return 0
@@ -754,7 +754,7 @@ configure_traffic_guard() {
     local consent
     require_config || return
     [[ -n ${ADMIN_IP:-}${ADMIN_IPS:-} ]] || { fail 'Укажите доверенный адрес при запуске мастера.'; return 1; }
-    security_ufw_active || { fail 'Сначала включите UFW через [1] → [3] → [2] «Порты, UFW и защита SSH».'; return 1; }
+    security_ufw_active || { fail 'Сначала включите UFW во вкладке «Модули» → [4] «Фаервол UFW + Fail2Ban».'; return 1; }
     consent=$(yes_no 'Проверить и применить свежую версию и базу TrafficGuard?' n) || return
     [[ $consent == yes ]] || return 0
     apt_install_missing ca-certificates curl python3 ipset iptables || return
@@ -861,11 +861,11 @@ update_node() {
         NODE_VERSION=$(_node_choose_version "$NODE_VERSION") || return
         select_version=yes
     elif [[ -n $NODE_VERSION ]]; then
-        info "Версия ноды $NODE_VERSION закреплена. Изменить её можно в [3] → [3]."
+        info "Версия ноды $NODE_VERSION закреплена. Изменить её можно во вкладке «Обновления» → [3]."
         return 0
     fi
     if [[ $ENABLE_SECURITY == yes ]] && ! security_ufw_active; then
-        fail 'Включите управляемый UFW через [1] → [3] → [2] «Порты, UFW и защита SSH».'
+        fail 'Включите управляемый UFW во вкладке «Модули» → [4] «Фаервол UFW + Fail2Ban».'
         return 1
     fi
     node_preflight || return
@@ -1134,7 +1134,7 @@ audit_live() {
     if [[ -r /proc/sys/net/ipv6/conf/all/disable_ipv6 && $(< /proc/sys/net/ipv6/conf/all/disable_ipv6) == 1 ]]; then
         info 'IPv6 · отключён (трафик идёт стабильно по IPv4).'
     else
-        warn 'IPv6 · не отключён (при желании отключите в [1] → [3] → [5]).'
+        warn 'IPv6 · не отключён (при желании отключите во вкладке «Модули» → [9]).'
     fi
 
     if [[ ! -f $STATE_DIR/shared-tls/source ]] && command -v certbot >/dev/null 2>&1; then

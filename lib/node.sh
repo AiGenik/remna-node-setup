@@ -794,7 +794,7 @@ node_external_update() (
     fi
     if ! _node_trusted_project_path "$dir" || ! cd -- "$dir"; then
         fail 'Для обслуживания нужен каталог Compose под управлением root.'
-        info 'Переведите ноду под управление Remna Node Setup в [1] → [1] «Всё под ключ» (или [1] → [2]).'
+        info 'Переведите ноду под управление Remna Node Setup во вкладке «Старт» → [1] (или «Модули» → [1]).'
         return 1
     fi
     if [[ -n $env_files ]]; then

@@ -17,11 +17,11 @@ TICKET = "a" * 32
 
 
 @contextmanager
-def terminal(program, *args, transport='123', slow=False):
+def terminal(program, *args, transport='123', slow=False, term='dumb'):
     master, slave = pty.openpty()
     child = subprocess.Popen(
         [program, "--no-intro", *args], stdin=slave, stdout=slave, stderr=slave,
-        env={**os.environ, "TERM": "dumb", "TEST_TRANSPORT": transport, "TEST_SLOW": str(int(slow))},
+        env={**os.environ, "TERM": term, "TEST_TRANSPORT": transport, "TEST_SLOW": str(int(slow))},
     )
     pending = b""
 
@@ -93,7 +93,7 @@ RELEASE_COMMAND=$PROJECT_DIR/remna-node-setup
 
     with terminal(program, "__ssh-menu", TICKET) as (old, fd, expect, slave):
         expect(MENU)
-        os.write(fd, b"2\n3\n")
+        os.write(fd, b"psiphon\n1\n")
         expect("Регион Psiphon")
         os.write(fd, b"N")
         if os.geteuid() == 0:
@@ -106,7 +106,7 @@ RELEASE_COMMAND=$PROJECT_DIR/remna-node-setup
             assert old.wait(timeout=3) == 0
             os.write(fd, b"\n")
             assert os.read(slave, 1024) == b"\n"
-            os.write(new_fd, b"1\n1\n")
+            os.write(new_fd, b"1\n")
             opened("SECRET_KEY")
             os.write(new_fd, b"\x1b[200~partial-secret")
             with terminal(program) as (third, third_fd, ready, _):
@@ -115,8 +115,8 @@ RELEASE_COMMAND=$PROJECT_DIR/remna-node-setup
                 assert new.wait(timeout=3) == 0
                 assert termios.tcgetattr(new_fd)[3] & termios.ECHO
                 marker = (state / "menu-session").read_text()
-                os.write(third_fd, b"3\n7\n")
-                ready("Обновить скрипт")
+                os.write(third_fd, b"updates\n7\n")
+                ready("Обновить сам скрипт")
                 ready(MENU)
                 ready(MENU)
                 assert (state / "menu-session").read_text() == marker
@@ -125,7 +125,7 @@ RELEASE_COMMAND=$PROJECT_DIR/remna-node-setup
 
     with terminal(program) as (old, fd, expect, _):
         expect(MENU)
-        os.write(fd, b"4\n4\n")
+        os.write(fd, b"recovery\n4\n")
         expect("ROLLBACK-START")
         with terminal(program) as (new, new_fd, opened, _):
             opened(MENU)
@@ -188,4 +188,15 @@ RELEASE_COMMAND=$PROJECT_DIR/remna-node-setup
                 expect(CLOSED)
             assert child.wait(timeout=3) == 0
 
-print("Проверены замещение меню и вопросов, ввод ключа, одновременный вход, exec и активный откат.")
+    with terminal(program, term="xterm-256color") as (old, old_fd, expect, _):
+        expect("q выход")
+        with terminal(program, term="xterm-256color") as (new, new_fd, opened, _):
+            opened("q выход")
+            expect(CLOSED)
+            assert old.wait(timeout=3) == 0
+            old_flags = termios.tcgetattr(old_fd)[3]
+            assert (old_flags & termios.ECHO) and (old_flags & termios.ICANON)
+            os.write(new_fd, b"q")
+            assert new.wait(timeout=3) == 0
+
+print("Проверены замещение TUI и меню, ввод ключа, одновременный вход, exec и активный откат.")

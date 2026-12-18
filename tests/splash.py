@@ -13,7 +13,8 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 PENDING = "⟨ ◉ ▰▰▱ ⟩".encode()
 COMPLETE = "⟨ ◉ ▰▰▰ ⟩".encode()
-PROMPT = "Номер пункта →".encode()
+TUI_READY = "q выход".encode()
+LINE_READY = "Номер пункта →".encode()
 ENV = {
     key: value
     for key, value in os.environ.items()
@@ -28,10 +29,11 @@ set -euo pipefail
 source lib/common.sh
 source lib/ui.sh
 PROJECT_DIR=$PWD
-ui_menu_status() {
-    if [[ ${TEST_WAIT_FOR_STATUS:-} == yes && $1 == main ]]; then IFS= read -r; fi
-    printf 'TEST-STATUS\n\n'
+load_config() {
+    if [[ ${TEST_WAIT_FOR_STATUS:-} == yes ]]; then IFS= read -r; fi
+    return 1
 }
+ui_menu_status() { printf 'TEST-STATUS\n\n'; }
 sleep() { printf 'UNEXPECTED SLEEP\n' >&2; exit 1; }
 ui_init
 ui_enter_menu_screen
@@ -43,6 +45,7 @@ def run_menu(*, wait_for_status=False, rows=24, columns=80, **overrides):
     output = bytearray()
     sent_status, sent_exit = False, False
     env = {**ENV, **overrides, "TEST_WAIT_FOR_STATUS": "yes" if wait_for_status else ""}
+    prompt = LINE_READY if env.get("TERM") == "dumb" else TUI_READY
     master, slave = pty.openpty()
     try:
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
@@ -66,11 +69,11 @@ def run_menu(*, wait_for_status=False, rows=24, columns=80, **overrides):
                         break
                     output.extend(chunk)
                     if wait_for_status and PENDING in output and not sent_status:
-                        assert COMPLETE not in output and PROMPT not in output
+                        assert COMPLETE not in output and prompt not in output
                         os.write(master, b"\n")
                         sent_status = True
-                    if PROMPT in output and not sent_exit:
-                        os.write(master, b"0\n")
+                    if prompt in output and not sent_exit:
+                        os.write(master, b"0\n" if prompt == LINE_READY else b"0")
                         sent_exit = True
                 assert sent_exit and process.wait(timeout=1) == 0, output
             finally:
@@ -81,13 +84,12 @@ def run_menu(*, wait_for_status=False, rows=24, columns=80, **overrides):
             os.close(slave)
         os.close(master)
     assert b"UNEXPECTED SLEEP" not in output
-    assert b"TEST-STATUS\r\n\r\n" in output
     return output
 
 
 for size in ((24, 80), (16, 42)):
     output = run_menu(wait_for_status=True, rows=size[0], columns=size[1])
-    assert output.index(PENDING) < output.index(COMPLETE) < output.index(PROMPT)
+    assert output.index(PENDING) < output.index(COMPLETE) < output.index(TUI_READY)
     assert output.count(COMPLETE) == 1
 
 for env in ({"REMNA_NO_INTRO": "1"}, {"NO_COLOR": ""}, {"TERM": "dumb"}, {"CI": "true"}):
@@ -97,5 +99,5 @@ for env in ({"REMNA_NO_INTRO": "1"}, {"NO_COLOR": ""}, {"TERM": "dumb"}, {"CI": 
 result = subprocess.run(
     ["bash", "-c", FIXTURE], cwd=ROOT, env=ENV, stdin=subprocess.DEVNULL, capture_output=True, check=True
 )
-assert COMPLETE not in result.stdout and PROMPT in result.stderr
+assert COMPLETE not in result.stdout and LINE_READY in result.stderr
 print("Индикатор запуска проверен в обычном и узком TTY, с отключением и без TTY.")

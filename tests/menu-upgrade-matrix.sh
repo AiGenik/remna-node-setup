@@ -27,20 +27,22 @@ UI_CLEAR=no
 
 # Menu positions and expected terminal handlers are independent of MENU_ACTIONS.
 cases=(
-    '1.1|install_wizard' '1.2|install_wizard node-only' '1.5|guide'
-    '1.3.1|add_selfsteal' '1.3.2|configure_security' '1.3.3|vpn_port_wizard' '1.3.4|configure_bbr'
-    '1.3.5|configure_ipv6' '1.3.6|configure_traffic_guard' '1.3.7|repair_security_boot' '1.3.8|shared_tls'
-    '1.4.1|standalone_port_preflight' '1.4.2|status_all' '1.4.3|doctor'
-    '1.4.4|audit_live' '1.4.5|check_dns' '1.4.6|node_logs'
-    '2.1|psiphon_check_gemini' '2.2|psiphon_status' '2.3|psiphon_configure'
-    '2.4|profile' '2.5|profile-ru'
-    '3.1|show_versions' '3.2|update_all manual' '3.3|update_node force'
-    '3.4|psiphon_update_action' '3.5|configure_traffic_guard' '3.6|update_system_packages'
-    '3.7|release_update' '3.8|release_rollback' '3.9|auto_update_configure'
-    '4.1|create_backup' '4.2|do_restore snapshot' '4.3|confirm_network' '4.4|rollback_pending'
+    'start.1|install_wizard' 'start.2|update_all manual' 'start.3|audit_live' 'start.4|guide'
+    'modules.1|install_wizard node-only' 'modules.2|add_selfsteal' 'modules.3|shared_tls'
+    'modules.4|configure_security' 'modules.5|vpn_port_wizard' 'modules.6|configure_traffic_guard'
+    'modules.7|psiphon_configure' 'modules.8|configure_bbr' 'modules.9|configure_ipv6'
+    'psiphon.1|psiphon_configure' 'psiphon.2|psiphon_check_gemini' 'psiphon.3|psiphon_status'
+    'psiphon.4|profile' 'psiphon.5|profile-ru'
+    'checks.1|doctor' 'checks.2|audit_live' 'checks.3|standalone_port_preflight'
+    'checks.4|status_all' 'checks.5|check_dns' 'checks.6|node_logs'
+    'updates.1|update_all manual' 'updates.2|show_versions' 'updates.3|update_node force'
+    'updates.4|psiphon_update_action' 'updates.5|configure_traffic_guard'
+    'updates.6|update_system_packages' 'updates.7|release_update' 'updates.8|auto_update_configure'
+    'recovery.1|create_backup' 'recovery.2|do_restore snapshot' 'recovery.3|confirm_network'
+    'recovery.4|rollback_pending' 'recovery.5|repair_security_boot' 'recovery.6|release_rollback'
 )
-# The cases travel through all six submenu links.
-[[ ${#MENU_ACTIONS[@]} == $((${#cases[@]} + 6)) ]] || {
+# Every action in MENU_ACTIONS must be covered by the upgrade matrix.
+(( ${#MENU_ACTIONS[@]} == ${#cases[@]} )) || {
     echo 'Menu changed: extend the upgrade matrix.' >&2; exit 1;
 }
 record() { local call="$*"; printf '%s\n' "${call% }" >> "$fixture/called"; }
@@ -56,11 +58,17 @@ for entry in "${cases[@]}"; do
 done
 
 test_path() {
-    local route=$1 expected=$2 output input
-    input=${route//./$'\n'}
+    local route=$1 expected=$2 output input tab key
+    tab=${route%%.*}
+    key=${route#*.}
+    if [[ $tab == start ]]; then
+        input=$key
+    else
+        input="${tab}"$'\n'"${key}"
+    fi
     case "$route" in
-        4.2) input+=$'\nsnapshot' ;;
-        2.4|2.5) input+=$'\nall' ;;
+        recovery.2) input+=$'\nsnapshot' ;;
+        psiphon.4|psiphon.5) input+=$'\nall' ;;
     esac
     : > "$fixture/called"
     show_menu > "$fixture/screen" 2> "$fixture/errors" <<< "$input"$'\n\nq' || return 1

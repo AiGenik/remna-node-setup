@@ -339,7 +339,7 @@ traffic_guard_status() {
         fi
         if ! systemctl is-enabled --quiet antiscan-ipset-restore.service ||
             ! systemctl is-enabled --quiet antiscan-move-rules.service; then
-            warn 'Автозапуск TrafficGuard не подтверждён. Откройте [1] → [3] → [7] «Восстановить автозапуск защиты».'
+            warn 'Автозапуск TrafficGuard не подтверждён. Откройте «Откат» → [5] «Восстановить автозапуск UFW / TG».'
             if [[ ${1-} == required ]]; then return 1; fi
         fi
     else

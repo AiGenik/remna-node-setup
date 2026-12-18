@@ -84,7 +84,7 @@ selfsteal_preflight() {
         ports=(8443)
     else
         if [[ -f $STATE_DIR/shared-tls/source && -z ${TLS_LOCAL:-} ]]; then
-            fail 'Используется общий сертификат. Для смены режима выберите [1] → [3] → [8].'
+            fail 'Используется общий сертификат. Для смены режима откройте «Модули» → [3].'
             return 1
         fi
         _selfsteal_validate_domain quiet || return 1
