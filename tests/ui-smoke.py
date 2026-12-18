@@ -352,7 +352,7 @@ with Terminal(node_version="3.4.5") as terminal:
     terminal.enter("n")
     terminal.expect("Настроить Gemini через Psiphon? [Y/n]")
     terminal.enter("y")
-    terminal.expect("Регион Psiphon (auto, одна страна NL или автосмена по списку NL,DE,SE) → [NL,DE,CA,FR,US,SE,GB]")
+    terminal.expect("Регион Psiphon (auto, одна страна US или автосмена по списку US,CA,NL) → [US,CA,NL,DE,FR,SE,GB]")
     terminal.enter("nl")
     terminal.expect("Добавить российские домены и IP в шаблон Psiphon? [y/N]")
     terminal.enter("y")

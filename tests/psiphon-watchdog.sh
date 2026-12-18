@@ -76,12 +76,12 @@ systemctl() {
         daemon-reload) echo reload >> "$TEST_TRACE" ;;
         'enable --now vps-psiphon-watchdog.timer')
             [[ -x $_psiphon_watchdog_dir/watchdog && ! -e $_psiphon_watchdog_dir/gemini-check &&
-                -x $_psiphon_tun_tool && -s $_psiphon_watchdog_dropin && -s $_psiphon_watchdog_timer_dropin ]] || return 1
+                -x $_psiphon_tun_tool && -s $_psiphon_watchdog_dropin && ! -e $_psiphon_watchdog_timer_dropin ]] || return 1
             touch "$fixture/timer-active"
             echo enabled >> "$TEST_TRACE" ;;
         'restart vps-psiphon-watchdog.timer')
             [[ -x $_psiphon_watchdog_dir/watchdog && ! -e $_psiphon_watchdog_dir/gemini-check &&
-                -x $_psiphon_tun_tool && -s $_psiphon_watchdog_dropin && -s $_psiphon_watchdog_timer_dropin ]] || return 1
+                -x $_psiphon_tun_tool && -s $_psiphon_watchdog_dropin && ! -e $_psiphon_watchdog_timer_dropin ]] || return 1
             touch "$fixture/timer-active"
             echo restarted >> "$TEST_TRACE" ;;
         'is-active --quiet vps-psiphon-watchdog.timer'|'is-enabled --quiet vps-psiphon-watchdog.timer')
@@ -113,14 +113,14 @@ _psiphon_download_installer() {
     cat > "$1" <<'INSTALL'
 set -eu
 [[ $1 == --packet && $2 == --region &&
-   $* == *' --bulk-test-mb 0 '* && $* == *' --impersonate-gemini '* && $* == *' --turbo '* &&
+   $* == *' --impersonate-gemini '* && $* != *--bulk-test-mb* && $* != *--turbo* &&
    $* != *--socks-port* && $* != *--bind-loopback* && $* != *--no-http* && $* != *--tunnel-pool* && $* != *--no-watchdog* ]]
 echo install >> "$TEST_TRACE"
 pool=''
 if [[ $3 == *,* ]]; then pool=${3//,/ }; fi
 deny=RU
 if [[ ${!#} == 'RU BY' ]]; then deny='RU BY'; fi
-printf "MODE=packet\nTUN_DEV=vps-psiphon\nTUN_ADDR=10.9.1.2\nTUN_TABLE=5101\nEGRESS_REGION=%s\nREGION_POOL='%s'\nDENY_REGIONS='%s'\nIMPERSONATE_GEMINI=1\nFAIL_THRESHOLD=1\n" \
+printf "MODE=packet\nTUN_DEV=vps-psiphon\nTUN_ADDR=10.9.1.2\nTUN_TABLE=5101\nEGRESS_REGION=%s\nREGION_POOL='%s'\nDENY_REGIONS='%s'\nIMPERSONATE_GEMINI=1\nFAIL_THRESHOLD=2\nBULK_TEST_MB=4\n" \
     "${3%%,*}" "$pool" "$deny" > "$TEST_ENV"
 INSTALL
 }
@@ -133,16 +133,16 @@ if tun_down=yes _psiphon_install NL 0 >/dev/null 2>&1; then exit 1; fi
 _psiphon_install "$_psiphon_default_region_pool" 0
 diff -u <(printf 'install\nreload\nenabled\n') "$TEST_TRACE"
 grep -Fxq 'MODE=packet' "$_psiphon_environment"
-grep -Fxq "REGION_POOL='NL DE CA FR US SE GB'" "$_psiphon_environment"
-grep -Fxq 'FAIL_THRESHOLD=1' "$_psiphon_environment"
-grep -Fxq 'OnActiveSec=60s' "$_psiphon_watchdog_timer_dropin"
-grep -Fxq 'OnUnitInactiveSec=60s' "$_psiphon_watchdog_timer_dropin"
+grep -Fxq "REGION_POOL='US CA NL DE FR SE GB'" "$_psiphon_environment"
+grep -Fxq 'FAIL_THRESHOLD=2' "$_psiphon_environment"
+grep -Fxq 'BULK_TEST_MB=4' "$_psiphon_environment"
+[[ ! -e $_psiphon_watchdog_timer_dropin ]]
 cmp "$PROJECT_DIR/lib/psiphon-native.bash" "$_psiphon_watchdog_dir/watchdog"
 cmp "$PROJECT_DIR/lib/psiphon-tun.bash" "$_psiphon_tun_tool"
 jq -e '.version=="2.1" and .port==0' "$fixture/psiphon.json" >/dev/null
 
 # An upstream rotation must not cause another installation.
-sed -i 's/^EGRESS_REGION=NL/EGRESS_REGION=DE/' "$_psiphon_environment"
+sed -i 's/^EGRESS_REGION=US/EGRESS_REGION=DE/' "$_psiphon_environment"
 : > "$TEST_TRACE"
 psiphon_update
 [[ ! -s $TEST_TRACE ]]
@@ -189,21 +189,43 @@ cmp "$fixture/old-env" "$_psiphon_environment"
 [[ -e $fixture/timer-active && -s $_psiphon_watchdog_dir/gemini-check ]]
 jq -e '.version == "1.3"' "$fixture/psiphon.json" >/dev/null
 psiphon_update
-grep -Fxq "REGION_POOL='DE CA FR US SE GB NL'" "$_psiphon_environment"
+grep -Fxq "REGION_POOL='DE FR SE GB US CA NL'" "$_psiphon_environment"
 grep -Fxq "DENY_REGIONS='RU BY'" "$_psiphon_environment"
 [[ ! -e $_psiphon_watchdog_dir/gemini-check && -e $fixture/timer-active ]]
 jq -e '.version=="2.1" and .port==0' "$fixture/psiphon.json" >/dev/null
 [[ ! -e $_psiphon_watchdog_state ]]
-# Upgrade an earlier 1.9 dual TUN+SOCKS build (1.4.8 tun tool) into 2.1 packet mode.
+# Upgrade an earlier 1.9 dual TUN+SOCKS build (with legacy 60s timer drop-in) into standard 2.1 packet mode.
 : > "$TEST_TRACE"
 printf '{"version":"1.9","port":1080,"region":"DE","commit":"135945ce4cbd45a4e5769082f9cc11fb9d9a25ff","image":"%s"}\n' "$PSIPHON_IMAGE" > "$fixture/psiphon.json"
-printf "EGRESS_REGION=DE\nREGION_POOL='NL DE CA'\nDENY_REGIONS='RU BY'\nTUN_DEV=vps-psiphon\nSOCKS_PORT=1080\nIMPERSONATE_GEMINI=1\nFAIL_THRESHOLD=1\n" > "$_psiphon_environment"
+printf "EGRESS_REGION=DE\nREGION_POOL='NL DE CA'\nDENY_REGIONS='RU BY'\nTUN_DEV=vps-psiphon\nSOCKS_PORT=1080\nIMPERSONATE_GEMINI=1\nFAIL_THRESHOLD=1\nBULK_TEST_MB=0\n" > "$_psiphon_environment"
+mkdir -p "${_psiphon_watchdog_timer_dropin%/*}"
+printf '%s\n' '[Timer]' 'OnBootSec=' 'OnUnitActiveSec=' 'OnActiveSec=60s' \
+    'OnUnitInactiveSec=60s' 'AccuracySec=5s' > "$_psiphon_watchdog_timer_dropin"
 printf '#!/bin/sh\n# 1.4.8 tun tool\nexit 0\n' > "$_psiphon_tun_tool"
 chmod 755 "$_psiphon_tun_tool"
 psiphon_update
-diff -u <(printf 'reload\ninstall\nreload\nenabled\n') "$TEST_TRACE"
+diff -u <(printf 'reload\ninstall\nenabled\n') "$TEST_TRACE"
 grep -Fxq 'MODE=packet' "$_psiphon_environment"
+grep -Fxq 'FAIL_THRESHOLD=2' "$_psiphon_environment"
+grep -Fxq 'BULK_TEST_MB=4' "$_psiphon_environment"
+[[ ! -e $_psiphon_watchdog_timer_dropin ]]
 jq -e '.version=="2.1" and .port==0' "$fixture/psiphon.json" >/dev/null
+# Upgrade a 1.5.x/1.6.0 turbo/60s 2.1 packet build into standard 5min / 4MB / FAIL_THRESHOLD=2 mode.
+: > "$TEST_TRACE"
+printf "MODE=packet\nTUN_DEV=vps-psiphon\nTUN_ADDR=10.9.1.2\nTUN_TABLE=5101\nEGRESS_REGION=DE\nREGION_POOL='DE CA NL'\nDENY_REGIONS='RU BY'\nIMPERSONATE_GEMINI=1\nFAIL_THRESHOLD=1\nBULK_TEST_MB=0\n" > "$_psiphon_environment"
+mkdir -p "${_psiphon_watchdog_timer_dropin%/*}"
+printf '%s\n' '[Timer]' 'OnBootSec=' 'OnUnitActiveSec=' 'OnActiveSec=60s' \
+    'OnUnitInactiveSec=60s' 'AccuracySec=5s' > "$_psiphon_watchdog_timer_dropin"
+psiphon_update
+diff -u <(printf 'reload\ninstall\nenabled\n') "$TEST_TRACE"
+grep -Fxq 'FAIL_THRESHOLD=2' "$_psiphon_environment"
+grep -Fxq 'BULK_TEST_MB=4' "$_psiphon_environment"
+[[ ! -e $_psiphon_watchdog_timer_dropin ]]
+# Protect a foreign custom timer drop-in from overwrite/removal.
+mkdir -p "${_psiphon_watchdog_timer_dropin%/*}"
+printf '[Timer]\nOnUnitInactiveSec=15m\n' > "$_psiphon_watchdog_timer_dropin"
+if psiphon_update 2>/dev/null; then exit 1; fi
+rm -f "$_psiphon_watchdog_timer_dropin"
 # Refresh a 2.1 packet build (including older tun tool / missing dropin) in place.
 : > "$TEST_TRACE"
 rm -f "$_psiphon_watchdog_dropin"
@@ -220,4 +242,4 @@ cmp "$PROJECT_DIR/lib/psiphon-tun.bash" "$_psiphon_tun_tool"
 printf '#!/bin/sh\necho custom\n' > "$_psiphon_tun_tool"
 chmod 755 "$_psiphon_tun_tool"
 if psiphon_update >/dev/null 2>&1; then exit 1; fi
-echo 'Packet TUN 2.1 installation, 1.3/1.9/1.4.4/1.4.8 migration, native timer, turbo, idempotency and rollback OK'
+echo 'Packet TUN 2.1 installation, 1.3/1.5/1.9 migration, standard 5min timer, idempotency and rollback OK'

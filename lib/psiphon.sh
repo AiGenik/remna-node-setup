@@ -19,7 +19,7 @@ _psiphon_watchdog_timer_dropin=/etc/systemd/system/vps-psiphon-watchdog.timer.d/
 _psiphon_watchdog_lock=/run/lock/vps-psiphon-watchdog.lock
 _psiphon_watchdog_state=/var/lib/vps-psiphon-watchdog.state
 _psiphon_config_dir=/opt/vps-psiphon/config
-_psiphon_default_region_pool='NL,DE,CA,FR,US,SE,GB'
+_psiphon_default_region_pool='US,CA,NL,DE,FR,SE,GB'
 _psiphon_exit_wait=45
 _psiphon_install_paths=(
     /etc/default/vps-psiphon
@@ -540,7 +540,7 @@ _psiphon_install_watchdog() (
     cp "$PROJECT_DIR/lib/psiphon-native.bash" "$stage/watchdog" || return 1
     printf '[Service]\nExecStart=\nExecStart=%s/watchdog\n' "$_psiphon_watchdog_dir" > "$stage/dropin" || return 1
     printf '%s\n' '[Timer]' 'OnBootSec=' 'OnUnitActiveSec=' 'OnActiveSec=60s' \
-        'OnUnitInactiveSec=60s' 'AccuracySec=5s' > "$stage/timer" || return 1
+        'OnUnitInactiveSec=60s' 'AccuracySec=5s' > "$stage/legacy-timer" || return 1
     for path in "$_psiphon_watchdog_dir" "${_psiphon_watchdog_dropin%/*}" "${_psiphon_watchdog_timer_dropin%/*}" "${paths[@]}"; do
         [[ ! -L $path ]] || { fail "Обнаружена сторонняя ссылка $path."; return 1; }
     done
@@ -548,7 +548,7 @@ _psiphon_install_watchdog() (
         fail "Обнаружены внешние настройки systemd в $_psiphon_watchdog_dropin."
         return 1
     fi
-    if [[ -e $_psiphon_watchdog_timer_dropin ]] && ! cmp -s "$stage/timer" "$_psiphon_watchdog_timer_dropin"; then
+    if [[ -e $_psiphon_watchdog_timer_dropin ]] && ! cmp -s "$stage/legacy-timer" "$_psiphon_watchdog_timer_dropin"; then
         fail "Обнаружены внешние настройки systemd в $_psiphon_watchdog_timer_dropin."
         return 1
     fi
@@ -569,23 +569,23 @@ _psiphon_install_watchdog() (
     if _psiphon_launch_matches "$launch" "${paths[0]}" &&
         cmp -s "$stage/watchdog" "${paths[0]}" && [[ ! -e ${paths[1]} ]] &&
         [[ -x $_psiphon_tun_tool ]] && cmp -s "$PROJECT_DIR/lib/psiphon-tun.bash" "$_psiphon_tun_tool" &&
-        cmp -s "$stage/dropin" "${paths[2]}" && cmp -s "$stage/timer" "${paths[3]}" &&
+        cmp -s "$stage/dropin" "${paths[2]}" && [[ ! -e ${paths[3]} ]] &&
         [[ -x ${paths[0]} ]]; then
         return 0
     fi
     if systemctl is-active --quiet "$_psiphon_timer"; then restart_timer=yes; fi
     paths+=("$_psiphon_tun_tool")
     path_snapshot "$stage" "${paths[@]}" || return 1
-    if mkdir -p -- "$_psiphon_watchdog_dir" "${_psiphon_watchdog_dropin%/*}" "${_psiphon_watchdog_timer_dropin%/*}" &&
+    if mkdir -p -- "$_psiphon_watchdog_dir" "${_psiphon_watchdog_dropin%/*}" &&
         _psiphon_publish_watchdog_file "$PROJECT_DIR/lib/psiphon-tun.bash" "$_psiphon_tun_tool" 0755 &&
         _psiphon_publish_watchdog_file "$stage/watchdog" "${paths[0]}" 0755 &&
-        rm -f -- "${paths[1]}" &&
-        _psiphon_publish_watchdog_file "$stage/dropin" "${paths[2]}" 0644 &&
-        _psiphon_publish_watchdog_file "$stage/timer" "${paths[3]}" 0644 && systemctl daemon-reload &&
+        rm -f -- "${paths[1]}" "${paths[3]}" &&
+        { rmdir -- "${_psiphon_watchdog_timer_dropin%/*}" 2>/dev/null || :; } &&
+        _psiphon_publish_watchdog_file "$stage/dropin" "${paths[2]}" 0644 && systemctl daemon-reload &&
         launch=$(systemctl show -p ExecStart --value "$_psiphon_watchdog") &&
         _psiphon_unit_layout && _psiphon_launch_matches "$launch" "${paths[0]}" &&
         cmp -s "$stage/watchdog" "${paths[0]}" && [[ ! -e ${paths[1]} ]] &&
-        cmp -s "$stage/dropin" "${paths[2]}" && cmp -s "$stage/timer" "${paths[3]}" &&
+        cmp -s "$stage/dropin" "${paths[2]}" && [[ ! -e ${paths[3]} ]] &&
         { [[ $restart_timer == no ]] || systemctl restart "$_psiphon_timer"; }; then
         return 0
     fi
@@ -715,7 +715,8 @@ _psiphon_install() (
               $PSIPHON_UPSTREAM_COMMIT == "$old_commit" && $PSIPHON_IMAGE == "$old_image" &&
               $(_psiphon_settings_region) == "$region" && $(jq -er .port "$(_psiphon_marker)") == "$port" ]] &&
             grep -Fxq 'IMPERSONATE_GEMINI=1' "$_psiphon_environment" &&
-            grep -Fxq 'FAIL_THRESHOLD=1' "$_psiphon_environment" &&
+            grep -Fxq 'FAIL_THRESHOLD=2' "$_psiphon_environment" &&
+            grep -Fxq 'BULK_TEST_MB=4' "$_psiphon_environment" &&
             _psiphon_verify "$region" "$port" "$old_image"; then
             _psiphon_install_watchdog || return 1
             info "Psiphon $old_version (TUN) уже работает. Настройки проверены."
@@ -765,7 +766,15 @@ _psiphon_install() (
     if [[ $old_timer_active == yes ]]; then systemctl stop "$_psiphon_timer" || return 1; fi
     if [[ $(active "$_psiphon_watchdog") == yes ]]; then systemctl stop "$_psiphon_watchdog" || return 1; fi
     if [[ -e $_psiphon_watchdog_timer_dropin ]]; then
-        rm -f -- "$_psiphon_watchdog_timer_dropin" && systemctl daemon-reload || return 1
+        printf '%s\n' '[Timer]' 'OnBootSec=' 'OnUnitActiveSec=' 'OnActiveSec=60s' \
+            'OnUnitInactiveSec=60s' 'AccuracySec=5s' > "$stage/legacy-timer" || return 1
+        if ! cmp -s "$stage/legacy-timer" "$_psiphon_watchdog_timer_dropin"; then
+            fail "Обнаружены внешние настройки systemd в $_psiphon_watchdog_timer_dropin."
+            return 1
+        fi
+        rm -f -- "$_psiphon_watchdog_timer_dropin" &&
+            { rmdir -- "${_psiphon_watchdog_timer_dropin%/*}" 2>/dev/null || :; } &&
+            systemctl daemon-reload || return 1
     fi
     # The old generated watchdog used a different format. The upstream script
     # sources this file as shell code. Start with empty counters on migration.
@@ -779,7 +788,7 @@ _psiphon_install() (
     info "Настраивается Psiphon $PSIPHON_UPSTREAM_VERSION (TUN)."
     if ! env -u DOCKER_HOST -u DOCKER_CONTEXT -u BASH_ENV -u ENV -u NAME -u HTTP_PORT -u SOCKS_PORT -u DEVICE_REGION \
         bash "$stage/upstream.sh" --packet --region "$region" \
-        --bulk-test-mb 0 --impersonate-gemini --turbo --image "$PSIPHON_IMAGE" \
+        --impersonate-gemini --image "$PSIPHON_IMAGE" \
         "${deny_args[@]}" 9<&- {guard_fd}>&- 2>&1 | tee "$stage/install.log"; then
         tail -n 10 -- "$stage/install.log" >&2
         return 1
@@ -788,7 +797,8 @@ _psiphon_install() (
     chmod 0600 -- "$_psiphon_environment" || return 1
     if [[ $managed == yes ]]; then grep -Fxq "DENY_REGIONS='$deny'" "$_psiphon_environment" || return 1; fi
     if ! _psiphon_packet_only || ! grep -Fxq 'IMPERSONATE_GEMINI=1' "$_psiphon_environment" ||
-        ! grep -Fxq 'FAIL_THRESHOLD=1' "$_psiphon_environment" ||
+        ! grep -Fxq 'FAIL_THRESHOLD=2' "$_psiphon_environment" ||
+        ! grep -Fxq 'BULK_TEST_MB=4' "$_psiphon_environment" ||
         ! _psiphon_verify_pool "$region" || ! _psiphon_verify_config "$region" "$port" "$PSIPHON_IMAGE"; then
         fail "Не удалось подтвердить настройки Psiphon $PSIPHON_UPSTREAM_VERSION и TUN."
         return 1
@@ -808,7 +818,7 @@ _psiphon_install() (
         return 1
     fi
     chmod 0600 "$stage/marker.json" && mv -f -- "$stage/marker.json" "$(_psiphon_marker)" || return 1
-    info "Psiphon $PSIPHON_UPSTREAM_VERSION (TUN) включён. Между штатными проверками проходит одна минута."
+    info "Psiphon $PSIPHON_UPSTREAM_VERSION (TUN) включён. Штатная проверка работает раз в 5 минут."
     if [[ $previous_transport != tun ]]; then
         info 'Для клиентов замените psiphon-out в копии профиля этой ноды. Шаблон доступен по команде psiphon outbound.'
     fi
@@ -847,7 +857,7 @@ psiphon_select_settings() {
     fi
     if [[ $(_psiphon_transport) != tun ]]; then _psiphon_prepare_tun || return 1; fi
     # shellcheck disable=SC2034 # Read by the calling installation wizard.
-    PSIPHON_REGION=$(wizard_input 'Регион Psiphon (auto, одна страна NL или автосмена по списку NL,DE,SE)' "${region:-auto}" _psiphon_region)
+    PSIPHON_REGION=$(wizard_input 'Регион Psiphon (auto, одна страна US или автосмена по списку US,CA,NL)' "${region:-auto}" _psiphon_region)
 } 9<&- # Read-only probes must not pass the operation lock to their helpers.
 
 psiphon_apply_settings() {

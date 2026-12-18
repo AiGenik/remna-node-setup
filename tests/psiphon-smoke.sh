@@ -67,7 +67,7 @@ ss() {
 wizard_input() { "$3" "$2"; }
 managed=no external=no tun=yes
 psiphon_select_settings
-[[ $PSIPHON_REGION == NL,DE,CA,FR,US,SE,GB && $PSIPHON_PORT == 0 ]]
+[[ $PSIPHON_REGION == US,CA,NL,DE,FR,SE,GB && $PSIPHON_PORT == 0 ]]
 busy=1080 psiphon_select_settings
 [[ $PSIPHON_PORT == 0 ]]
 busy=all psiphon_select_settings
@@ -101,7 +101,7 @@ psiphon_select_settings
 [[ $PSIPHON_PORT == 0 ]]
 running=yes
 psiphon_update
-[[ $(< "$fixture/install") == 'DE,CA,FR,US,SE,GB,NL 0' ]]
+[[ $(< "$fixture/install") == 'DE,FR,SE,GB,US,CA,NL 0' ]]
 echo 'NL,DE,CA' > "$fixture/psiphon-regions"
 psiphon_update
 [[ $(< "$fixture/install") == 'DE,CA,NL 0' ]]

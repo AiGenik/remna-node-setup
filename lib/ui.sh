@@ -556,7 +556,7 @@ MENU_ACTIONS=(
     'modules|7|Psiphon 2.1 (TUN)|psiphon|psiphon|Виртуальный канал 10.9.1.2 для Gemini и сайтов РФ без лишнего порта 1080.'
     'modules|8|Ускорение BBR + fq|bbr|bbr|Ускоряет TCP-соединения — VPN работает быстрее и стабильнее на дальних маршрутах.'
     'modules|9|Отключить IPv6|ipv6|ipv6|Переводит сервер на чистый IPv4, убирая утечки и зависания IPv6.'
-    'psiphon|1|Установить или сменить страны|psiphon|psiphon|Ставит Psiphon 2.1 (TUN) или меняет список стран (например NL,DE,CA,FR,US,SE,GB).'
+    'psiphon|1|Установить или сменить страны|psiphon|psiphon|Ставит Psiphon 2.1 (TUN) или меняет список стран (например US,CA,NL,DE,FR,SE,GB).'
     'psiphon|2|Проверить Gemini сейчас|psiphon check|sub:разовый тест|Разовая проверка ответа Gemini через текущий выход Psiphon без смены IP.'
     'psiphon|3|Состояние и активная страна|psiphon status|sub:быстро|Показывает статус службы, таймер, активный регион и результат фоновой проверки.'
     'psiphon|4|Шаблон для панели: Gemini|psiphon profile|sub:JSON|Выводит готовый JSON (outbounds + routing.rules) для обычного профиля Remnawave.'

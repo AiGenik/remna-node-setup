@@ -52,7 +52,10 @@ jq -e '
         and .streamSettings.sockopt.domainStrategy == "ForceIPv4")
     and all(.outbounds[]; .protocol != "socks")
     and any(.routing.rules[]; .ruleTag == "youtube-direct" and .outboundTag == "DIRECT")
-    and any(.routing.rules[]; .ruleTag == "gemini-psiphon-tcp" and .outboundTag == "psiphon-out")
+    and any(.routing.rules[]; .ruleTag == "gemini-psiphon-tcp" and .outboundTag == "psiphon-out"
+        and (.domain | index("domain:cloudaicompanion.googleapis.com") != null)
+        and (.domain | index("domain:daily-cloudcode-pa.sandbox.googleapis.com") != null)
+        and (.domain | index("domain:autopush-cloudcode-pa.googleapis.com") != null))
 ' <<<"$profile" >/dev/null
 psiphon_profile_merge all <<<"$profile" | jq -e --argjson p "$profile" '. == $p' >/dev/null
 if psiphon_profile_merge all <<<'{"outbounds":[{"tag":"psiphon-out","protocol":"freedom"}]}' 2>/dev/null; then exit 1; fi
