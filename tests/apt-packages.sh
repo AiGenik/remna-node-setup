@@ -147,6 +147,17 @@ SIMULATION=ok
     if kill -0 "$(<"$worker_child")" 2>/dev/null; then exit 1; fi
     flock -n "$RELEASE_LOCK" true
     rm -f -- "$worker_child"
+
+    # ui_init must initialize UI_COLUMNS so ui_run works after exec __apply-updates
+    # without calling ui_screen first.
+    (
+        unset UI_COLUMNS UI_RULE_WIDTH UI_COMPACT UI_INSTALL_CANCEL_FILE
+        version_get() { printf '1.4.7\n'; }
+        ui_init
+        UI_CLEAR=yes
+        [[ -n ${UI_COLUMNS:-} ]]
+        ui_run 'Проверка' true >/dev/null
+    )
 )
 
 dpkg-query() {

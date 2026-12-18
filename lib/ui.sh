@@ -29,6 +29,7 @@ ui_init() {
             fi
         fi
     fi
+    ui_layout
 }
 
 ui_layout() {
@@ -289,7 +290,7 @@ ui_run() {
     (
         local output pid='' worker_token='' worker_recorded=no own_group=no status=0 mark='✓' mark_color=${UI_OK:-$UI_BOLD}
         local start=$SECONDS elapsed=0 last_elapsed=-1 last='' line limit=16 cancelling=no
-        local width=$((UI_COLUMNS - 1))
+        local width=$(( ${UI_COLUMNS:-80} - 1 ))
         output=$(mktemp) || return
         # shellcheck disable=SC2317,SC2329 # Invoked by the EXIT trap below.
         _ui_finish_run() {
@@ -580,14 +581,24 @@ ui_enter_menu_screen() {
     local enter_screen leave_screen
     UI_MENU_SCREEN_EXIT=
     trap ui_menu_exit EXIT
-    if [[ $UI_CLEAR == yes ]] &&
-        enter_screen=$(tput smcup 2>/dev/null) && leave_screen=$(tput rmcup 2>/dev/null) &&
-        [[ -n $enter_screen && -n $leave_screen ]]; then
-        UI_MENU_SCREEN_EXIT=$leave_screen
-        trap 'exit 130' INT
-        trap 'exit 143' TERM
-        trap 'exit 129' HUP
-        printf '%s' "$enter_screen"
+    if [[ $UI_CLEAR == yes ]]; then
+        if ! enter_screen=$(tput smcup 2>/dev/null) || ! leave_screen=$(tput rmcup 2>/dev/null) ||
+           [[ -z $enter_screen || -z $leave_screen ]]; then
+            case "${TERM:-}" in
+                *xterm*|*screen*|*tmux*|*rxvt*|*vt100*|*ansi*|*kitty*|*alacritty*|*foot*|*wezterm*|*ghostty*)
+                    enter_screen=$'\033[?1049h'
+                    leave_screen=$'\033[?1049l'
+                    ;;
+                *) enter_screen='' leave_screen='' ;;
+            esac
+        fi
+        if [[ -n $enter_screen && -n $leave_screen ]]; then
+            UI_MENU_SCREEN_EXIT=$leave_screen
+            trap 'exit 130' INT
+            trap 'exit 143' TERM
+            trap 'exit 129' HUP
+            printf '%s' "$enter_screen"
+        fi
     fi
 }
 

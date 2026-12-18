@@ -270,6 +270,12 @@ function Invoke-InteractiveSetup(
 ) {
     $esc = [char]27
     $aliases = Get-SshConfigAliases $HomeDir
+    $altScreen = (-not [Console]::IsInputRedirected) -and (-not [Console]::IsOutputRedirected)
+    if ($altScreen) {
+        [Console]::Out.Write("$esc[?1049h$esc[H$esc[2J")
+        [Console]::Out.Flush()
+    }
+    try {
 
     [Console]::Out.Write("`n  $esc[1;96m╭─[  ◉  ]─╮$esc[0m  $esc[1mREMNA-SSH · подключение к ноде$esc[0m`n")
     [Console]::Out.Write("  $esc[2m────────────────────────────────────────────$esc[0m`n`n")
@@ -375,12 +381,28 @@ function Invoke-InteractiveSetup(
                 [Console]::Error.WriteLine("  $esc[1;93mВыберите номер из списка или введите адрес SSH.$esc[0m")
             }
         }
-        if (-not [string]::IsNullOrEmpty($PanelRef.Value)) {
-            Save-PanelChoice $HomeDir $PanelRef.Value
-        }
+    if (-not [string]::IsNullOrEmpty($PanelRef.Value)) {
+        Save-PanelChoice $HomeDir $PanelRef.Value
+    }
     }
 
+    if ($altScreen) {
+        [Console]::Out.Write("$esc[?1049l")
+        $altScreen = $false
+    }
+    $summary = "  $esc[2mПодключение:$esc[0m $($DestinationRef.Value)"
+    if (-not [string]::IsNullOrEmpty($PanelRef.Value)) {
+        $summary += " · панель: $($PanelRef.Value)"
+    }
+    [Console]::Out.Write("$summary`n")
+    [Console]::Out.Flush()
     return $true
+    } finally {
+        if ($altScreen) {
+            [Console]::Out.Write("$esc[?1049l")
+            [Console]::Out.Flush()
+        }
+    }
 }
 
 function New-RandomTicket {

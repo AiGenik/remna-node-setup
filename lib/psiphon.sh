@@ -129,27 +129,43 @@ _psiphon_transport() {
 }
 
 _psiphon_tun_check() {
-    if [[ -x $_psiphon_tun_tool ]]; then
+    if [[ $_psiphon_tun_tool != /usr/local/libexec/vps-psiphon/tun && -x $_psiphon_tun_tool ]]; then
+        "$_psiphon_tun_tool" check
+    elif [[ -f ${PROJECT_DIR:-}/lib/psiphon-tun.bash ]]; then
+        bash "$PROJECT_DIR/lib/psiphon-tun.bash" check
+    elif [[ -x $_psiphon_tun_tool ]]; then
         "$_psiphon_tun_tool" check
     else
-        bash "$PROJECT_DIR/lib/psiphon-tun.bash" check
+        return 1
     fi
 }
 
 _psiphon_tun_listener() {
-    local port=$1 listeners pid
-    [[ $(_node_docker container inspect --format '{{.HostConfig.NetworkMode}}' vps-psiphon) == host ]] || return 1
+    local port=$1 listeners pids state_pid line addr pid
+    [[ $(_node_docker container inspect --format '{{.HostConfig.NetworkMode}}' vps-psiphon 2>/dev/null) == host ]] || return 1
     listeners=$(ss -H -ltnp "sport = :$port") || return 1
-    [[ $listeners != *$'\n'* && $(awk '{print $4}' <<< "$listeners") == "127.0.0.1:$port" &&
-       $listeners =~ pid=([0-9]+), ]] || return 1
-    pid=${BASH_REMATCH[1]}
-    _node_docker top vps-psiphon -eo pid | awk -v pid="$pid" '$1==pid{seen=1} END{exit !seen}'
+    [[ -n $listeners ]] || return 1
+    pids=$(_node_docker top vps-psiphon -eo pid 2>/dev/null | awk 'NR > 1 && $1 ~ /^[0-9]+$/ {print $1}') || pids=''
+    state_pid=$(_node_docker container inspect --format '{{.State.Pid}}' vps-psiphon 2>/dev/null) || state_pid=''
+    if [[ $state_pid =~ ^[1-9][0-9]*$ ]]; then pids+=${pids:+$'\n'}$state_pid; fi
+    [[ -n $pids ]] || return 1
+    while IFS= read -r line; do
+        [[ -n $line ]] || continue
+        addr=$(awk '{print $4}' <<< "$line")
+        case "$addr" in
+            "127.0.0.1:$port"|"127.0.0.1%lo:$port"|"[::ffff:127.0.0.1]:$port"|"[::1]:$port"|"[::1]%lo:$port") ;;
+            *) return 1 ;;
+        esac
+        [[ $line =~ pid=([0-9]+) ]] || return 1
+        pid=${BASH_REMATCH[1]}
+        grep -Fxq -- "$pid" <<< "$pids" || return 1
+    done <<< "$listeners"
 }
 
-_psiphon_port_bindings_ok() {
+_psiphon_port_owner_ok() {
     local port=$1 bindings
     if [[ $(_psiphon_transport) == tun ]]; then
-        _psiphon_tun_listener "$port" && _psiphon_tun_check
+        _psiphon_tun_listener "$port"
         return
     fi
     bindings=$(_node_docker container inspect --format '{{json .HostConfig.PortBindings}}' vps-psiphon 2>/dev/null) ||
@@ -157,6 +173,15 @@ _psiphon_port_bindings_ok() {
     jq -e --arg port "$port" '
         . == {($port + "/tcp"): [{HostIp: "127.0.0.1", HostPort: $port}]}
     ' <<< "$bindings" >/dev/null
+}
+
+_psiphon_port_bindings_ok() {
+    local port=$1
+    if [[ $(_psiphon_transport) == tun ]]; then
+        _psiphon_tun_listener "$port" && _psiphon_tun_check
+        return
+    fi
+    _psiphon_port_owner_ok "$port"
 }
 
 _psiphon_socks_ready() {
@@ -423,6 +448,20 @@ _psiphon_known_checks() {
     esac
 }
 
+_psiphon_known_tun_tool() {
+    local tun_hash
+    if [[ ! -e $_psiphon_tun_tool ]]; then return 0; fi
+    [[ -x $_psiphon_tun_tool && ! -L $_psiphon_tun_tool ]] || return 1
+    if cmp -s "$PROJECT_DIR/lib/psiphon-tun.bash" "$_psiphon_tun_tool"; then return 0; fi
+    tun_hash=$(_psiphon_digest "$_psiphon_tun_tool") || return 1
+    # Reviewed Remna Node Setup 1.4.3–1.4.5 builds.
+    case "$tun_hash" in
+        7d529a46197573455f061e365825be7cd7971f485566558ae12b8850b61489a1|\
+        37cc5e7120fbd4f09709652d308b735768891a5adcdee5797fb32c971f686850) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 # Supply the list to --region. The upstream installer writes REGION_POOL and
 # advance-region owns EGRESS_REGION after installation.
 _psiphon_verify_pool() {
@@ -475,8 +514,7 @@ _psiphon_install_watchdog() (
         fail 'Для штатной проверки требуется режим TUN.'
         return 1
     fi
-    if [[ -e $_psiphon_tun_tool ]] &&
-        { [[ ! -x $_psiphon_tun_tool ]] || ! cmp -s "$PROJECT_DIR/lib/psiphon-tun.bash" "$_psiphon_tun_tool"; }; then
+    if ! _psiphon_known_tun_tool; then
         fail 'Локальная настройка TUN изменена.'
         return 1
     fi
@@ -611,8 +649,10 @@ _psiphon_install() (
     fi
     listeners=$(ss -H -ltn "sport = :$port") || return 1
     if [[ -n $listeners ]] &&
-        { [[ $managed != yes ]] || ! _psiphon_port_bindings_ok "$port"; }; then
-        fail "Локальный порт $port занят. Не удалось подтвердить, что его использует Psiphon."
+        { [[ $managed != yes ]] || ! _psiphon_port_owner_ok "$port"; }; then
+        local holder=''
+        holder=$(ss -H -ltnp "sport = :$port" 2>/dev/null | awk '{print $4, $6; exit}') || holder=''
+        fail "Локальный порт $port занят${holder:+ ($holder)}. Не удалось подтвердить, что его использует Psiphon."
         return 1
     fi
     stage=$(mktemp -d "$STATE_DIR/.psiphon.XXXXXX") || return 1
@@ -671,7 +711,7 @@ _psiphon_install() (
     old_timer_active=$(active "$_psiphon_timer") || return 1
     old_timer_enabled=$(enabled "$_psiphon_timer") || return 1
     if [[ $previous_transport == tun ]]; then
-        if [[ $managed != yes ]] || ! _psiphon_tun_check; then
+        if [[ $managed != yes ]] || { ! _psiphon_tun_check && ! bash "$PROJECT_DIR/lib/psiphon-tun.bash" ensure; }; then
             fail 'Проверьте существующий интерфейс TUN и таблицу 5101.'
             return 1
         fi

@@ -161,6 +161,7 @@ _psiphon_digest() {
         'legacy probe') echo 8f40e220375e3ea4084422db55be22f639a8e19575e89f372112b1df96f2ae96 ;;
         'previous TUN launcher') echo 138b6df9bc4798a848106d472b3023f521b9b9dc0aac8331f844b086f253aec4 ;;
         'previous TUN copy') echo d3eb08bef38f2ad220b443c73dcbac222589b79128dfb16a2d701814e76558f7 ;;
+        *'1.4.4 tun tool'*) echo 7d529a46197573455f061e365825be7cd7971f485566558ae12b8850b61489a1 ;;
         *) sum=$(sha256sum < "$1") && echo "${sum%% *}" ;;
     esac
 }
@@ -187,10 +188,12 @@ grep -Fxq "DENY_REGIONS='RU BY'" "$_psiphon_environment"
 [[ ! -e $_psiphon_watchdog_dir/gemini-check && -e $fixture/timer-active ]]
 jq -e '.version=="1.9" and .port==1081' "$fixture/psiphon.json" >/dev/null
 [[ ! -e $_psiphon_watchdog_state ]]
-# Refresh an earlier 1.9 TUN build (including a dropin-less 1.4.5 layout) in place.
+# Refresh an earlier 1.9 TUN build (including 1.4.4 old tun tool and dropin-less 1.4.5 layout) in place.
 : > "$TEST_TRACE"
-rm -f "$_psiphon_watchdog_dropin" "$_psiphon_tun_tool"
+rm -f "$_psiphon_watchdog_dropin"
 mkdir -p "$_psiphon_watchdog_dir"
+printf '#!/bin/sh\n# 1.4.4 tun tool\nexit 0\n' > "$_psiphon_tun_tool"
+chmod 755 "$_psiphon_tun_tool"
 printf 'previous TUN launcher' > "$_psiphon_watchdog_dir/watchdog"
 printf 'previous TUN copy' > "$_psiphon_watchdog_dir/gemini-check"
 psiphon_update
@@ -198,4 +201,7 @@ diff -u <(printf 'reload\nrestarted\n') "$TEST_TRACE"
 [[ ! -e $_psiphon_watchdog_dir/gemini-check ]]
 cmp "$PROJECT_DIR/lib/psiphon-native.bash" "$_psiphon_watchdog_dir/watchdog"
 cmp "$PROJECT_DIR/lib/psiphon-tun.bash" "$_psiphon_tun_tool"
-echo 'TUN installation, 1.3/1.4.5 migration, native timer, turbo, idempotency and rollback OK'
+printf '#!/bin/sh\necho custom\n' > "$_psiphon_tun_tool"
+chmod 755 "$_psiphon_tun_tool"
+if psiphon_update >/dev/null 2>&1; then exit 1; fi
+echo 'TUN installation, 1.3/1.4.4/1.4.5 migration, native timer, turbo, idempotency and rollback OK'

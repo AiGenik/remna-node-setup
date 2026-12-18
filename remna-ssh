@@ -57,7 +57,53 @@ _ssh_save_panel() {
     fi
 }
 
+_ssh_alt_screen_exit=
+
+_ssh_enter_alt_screen() {
+    local enter='' leave=''
+    _ssh_alt_screen_exit=
+    if [[ -t 0 && -t 1 && -n ${TERM:-} && $TERM != dumb ]]; then
+        if ! enter=$(tput smcup 2>/dev/null) || ! leave=$(tput rmcup 2>/dev/null) ||
+           [[ -z $enter || -z $leave ]]; then
+            case "$TERM" in
+                *xterm*|*screen*|*tmux*|*rxvt*|*vt100*|*ansi*|*kitty*|*alacritty*|*foot*|*wezterm*|*ghostty*)
+                    enter=$'\033[?1049h'
+                    leave=$'\033[?1049l'
+                    ;;
+                *) enter='' leave='' ;;
+            esac
+        fi
+        if [[ -n $enter && -n $leave ]]; then
+            _ssh_alt_screen_exit=$leave
+            printf '%s\033[H\033[2J' "$enter"
+        fi
+    fi
+}
+
+_ssh_leave_alt_screen() {
+    if [[ -n ${_ssh_alt_screen_exit:-} ]]; then
+        printf '%s' "$_ssh_alt_screen_exit" || :
+        _ssh_alt_screen_exit=
+    fi
+}
+
 _ssh_interactive_setup() {
+    local status=0
+    _ssh_enter_alt_screen
+    trap '_ssh_leave_alt_screen' EXIT
+    trap '_ssh_leave_alt_screen; exit 130' INT
+    trap '_ssh_leave_alt_screen; exit 143' TERM
+    trap '_ssh_leave_alt_screen; exit 129' HUP
+    _ssh_interactive_setup_body "$@" || status=$?
+    _ssh_leave_alt_screen
+    trap - EXIT INT TERM HUP
+    if (( status == 0 )); then
+        printf '  \033[2mПодключение:\033[0m %s%s\n' "$destination" "${panel:+ · панель: $panel}"
+    fi
+    return "$status"
+}
+
+_ssh_interactive_setup_body() {
     local raw_dest port_arg=$1 has_port_flag=$2
     local detected_port choice default_panel='' saved_panel='' i=0
     local -a aliases=()

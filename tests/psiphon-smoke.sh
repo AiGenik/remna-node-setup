@@ -23,6 +23,30 @@ test_bindings='{"1080/tcp":[{"HostIp":"0.0.0.0","HostPort":"1080"}]}'
 if _psiphon_port_bindings_ok 1080; then exit 1; fi
 test_bindings='{"1080/tcp":[{"HostIp":"127.0.0.1","HostPort":"1080"}],"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"8080"}]}'
 if _psiphon_port_bindings_ok 1080; then exit 1; fi
+(
+    printf 'TUN_DEV=vps-psiphon\n' > "$_psiphon_environment"
+    _psiphon_tun_tool=/bin/false
+    _node_docker() {
+        case "$*" in
+            *'NetworkMode'*) printf 'host\n' ;;
+            *'top vps-psiphon'*) printf 'PID\n4242\n' ;;
+            *'State.Pid'*) printf '4242\n' ;;
+        esac
+    }
+    ss() {
+        printf 'LISTEN 0 4096 %s 0.0.0.0:* users:(("psiphon",pid=%s,fd=7))\n' "$test_addr" "$test_pid"
+    }
+    test_addr='127.0.0.1:1080' test_pid=4242
+    _psiphon_port_owner_ok 1080
+    if _psiphon_port_bindings_ok 1080; then exit 1; fi
+    test_addr='[::1]:1080' test_pid=4242
+    _psiphon_port_owner_ok 1080
+    test_addr='0.0.0.0:1080' test_pid=4242
+    if _psiphon_port_owner_ok 1080; then exit 1; fi
+    test_addr='127.0.0.1:1080' test_pid=9999
+    if _psiphon_port_owner_ok 1080; then exit 1; fi
+    rm -f "$_psiphon_environment"
+)
 
 psiphon_is_managed() { [[ $managed == yes ]]; }
 _psiphon_existing_install() { [[ $external == yes ]]; }
